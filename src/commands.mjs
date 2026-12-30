@@ -10,28 +10,34 @@ export const PUBLIC_PRIVATE_COMMANDS = [
   { command: 'help', description: '❓ Помощь' },
 ]
 
-/** Белый список бота: читатели, авторы и администратор. */
+/**
+ * Белый список бота: читатели, авторы и администратор.
+ * Порядок — от самого частого к редкому: сначала навигация по архиву, потом добавление
+ * и подписки, затем служебные разделы; «Поддержать» и «Помощь» — в конце.
+ */
 export const MEMBER_PRIVATE_COMMANDS = [
   { command: 'start', description: '🏠 Приветствие и меню' },
   { command: 'menu', description: '🧭 Открыть меню разделов' },
-  { command: 'help', description: '❓ Все команды и права' },
   { command: 'recent', description: '📚 Последние материалы' },
   { command: 'dates', description: '📅 Зачёты, экзамены и дедлайны' },
   { command: 'files', description: '🗂 Листинг всех файлов' },
   { command: 'export', description: '🗜 Скачать архив ZIP' },
-  { command: 'newyear', description: '🎄 Анонимно поздравить с Новым годом' },
   { command: 'add', description: '➕ Добавить заметку или ссылку (авторы)' },
+  { command: 'newyear', description: '🎄 Анонимно поздравить с Новым годом' },
   { command: 'notify', description: '🔔 Уведомления о новинках: on / off' },
-  { command: 'donate', description: '💛 Поддержать автора' },
   { command: 'inbox', description: '📥 Входящие сообщения (только чтение)' },
+  { command: 'donate', description: '💛 Поддержать автора' },
+  { command: 'help', description: '❓ Все команды и права' },
 ]
 
-/** Администратор в своём личном чате с ботом. */
+/** Администратор в своём личном чате с ботом: служебные команды — после «Входящих». */
 export const ADMIN_PRIVATE_COMMANDS = [
-  ...MEMBER_PRIVATE_COMMANDS,
+  ...MEMBER_PRIVATE_COMMANDS.filter(item => item.command !== 'donate' && item.command !== 'help'),
   { command: 'message', description: '📨 Прочитать входящее по номеру' },
   { command: 'reply', description: '💬 Ответить на входящее' },
   { command: 'settings', description: '⚙️ Настройки оформления и текстов' },
+  { command: 'donate', description: '💛 Поддержать автора' },
+  { command: 'help', description: '❓ Все команды и права' },
 ]
 
 export const GROUP_COMMANDS = [

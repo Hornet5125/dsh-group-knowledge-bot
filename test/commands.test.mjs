@@ -18,9 +18,13 @@ const names = commands => commands.map(item => item.command)
 test('public menu is exactly start, donate, help; members get the full set, admin gets extra commands', () => {
   assert.deepEqual(names(PUBLIC_PRIVATE_COMMANDS), ['start', 'donate', 'help'])
   assert.deepEqual(names(MEMBER_PRIVATE_COMMANDS), [
-    'start', 'menu', 'help', 'recent', 'dates', 'files', 'export', 'newyear', 'add', 'notify', 'donate', 'inbox',
+    'start', 'menu', 'recent', 'dates', 'files', 'export', 'add', 'newyear', 'notify', 'inbox', 'donate', 'help',
   ])
-  assert.deepEqual(names(ADMIN_PRIVATE_COMMANDS), [...names(MEMBER_PRIVATE_COMMANDS), 'message', 'reply', 'settings'])
+  assert.deepEqual(names(ADMIN_PRIVATE_COMMANDS), [
+    'start', 'menu', 'recent', 'dates', 'files', 'export', 'add', 'newyear', 'notify', 'inbox',
+    'message', 'reply', 'settings', 'donate', 'help',
+  ])
+  assert.equal(names(ADMIN_PRIVATE_COMMANDS).at(-1), 'help', 'справка — последней в любом меню')
   assert.ok(!names(MEMBER_PRIVATE_COMMANDS).includes('contact'), 'чужая команда /contact не показывается своим в меню')
   assert.ok(!names(PUBLIC_PRIVATE_COMMANDS).includes('contact'), 'у чужих в меню только три разрешённые команды')
   assert.deepEqual(names(GROUP_COMMANDS), ['pull', 'recent', 'dates', 'help'])
@@ -62,7 +66,9 @@ test('a whitelisted reader gets the member menu and the admin gets the admin men
   assert.equal(readerMenu.params.scope.type, 'chat')
   assert.equal(readerMenu.params.scope.chat_id, READER.id)
   assert.deepEqual(names(readerMenu.params.commands), names(MEMBER_PRIVATE_COMMANDS))
-  assert.deepEqual(names(readerMenu.params.commands), ['start', 'menu', 'help', 'recent', 'dates', 'files', 'export', 'newyear', 'add', 'notify', 'donate', 'inbox'])
+  assert.deepEqual(names(readerMenu.params.commands), [
+    'start', 'menu', 'recent', 'dates', 'files', 'export', 'add', 'newyear', 'notify', 'inbox', 'donate', 'help',
+  ])
 
   await h.engine.handleUpdate(privateText('/start', ADMIN, ADMIN.id, 1203))
   const adminMenu = callsOf(h.telegram, 'setMyCommands').at(-1)

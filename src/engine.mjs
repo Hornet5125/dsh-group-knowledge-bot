@@ -3,12 +3,13 @@ import { DONATE_LINKS, dayKey, texts } from './config.mjs'
 import { privateCommandsFor } from './commands.mjs'
 import { buildClassifyInput, buildSearchText, fallbackCard } from './ai.mjs'
 import {
-  buildFtsQuery, extractFirstUrl, normalizeUrl, queryTerms, sanitizeFileName,
+  buildFtsQuery, extractFirstUrl, queryTerms, sanitizeFileName,
   escapeHtml, sha256Hex, splitHtml, splitText, termCoverage, tokenize, truncateText,
 } from './text.mjs'
 import { CONTACT_IMAGE_FILENAME, CONTACT_IMAGE_MIME, contactImageBytes } from './contact-image.mjs'
 import { formatEventLine, groundEventsToText, normalizeEvents } from './events.mjs'
 import { fastIntent, fallbackIntent } from './intent.mjs'
+import { canonicalLinkUrl, fetchLinkPreview, formatLinkPreview, isBareUrlMessage } from './links.mjs'
 import { BOT_SETTINGS, BOT_SETTING_KEYS, DEFAULT_BOT_TITLE, normalizeSettingValue } from './settings.mjs'
 import {
   archivePathForFile, buildListing, buildManifest, dateStamp, exportReadme, formatBytes, formatDate, formatDateTime,
@@ -143,6 +144,7 @@ export function createEngine({
   now = () => new Date(),
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   logger = console,
+  fetchImpl = null,
 }) {
   if (!telegramClient) throw new Error('telegram is required')
   if (!store) throw new Error('store is required')
@@ -154,6 +156,11 @@ export function createEngine({
   const adminId = String(config.adminId || '')
   const botUsername = String(config.botUsername || '').toLowerCase()
   const groupChatId = String(config.groupChatId || '')
+  // Чтение метаданных ссылок (YouTube oEmbed, Open Graph) идёт через fetch;
+  // в тестах он подменяется, чтобы не ходить в сеть.
+  const fetchFn = typeof fetchImpl === 'function'
+    ? fetchImpl
+    : (typeof fetch === 'function' ? (input, init) => fetch(input, init) : null)
 
   const nowMs = () => now().getTime()
 
@@ -1485,7 +1492,7 @@ export function createEngine({
       return
     }
     const rawUrl = extractFirstUrl(text)
-    const url = rawUrl ? normalizeUrl(rawUrl) : ''
+    const url = rawUrl ? canonicalLinkUrl(rawUrl) : ''
     if (url) {
       const byUrl = await store.findMaterialByUrl(url)
       if (byUrl) {
@@ -1498,14 +1505,29 @@ export function createEngine({
       await sendMessage(chatId, T.duplicateNote(similar.id))
       return
     }
+    // Ссылка — это материал с названием, автором и описанием страницы. Читаем их до сохранения,
+    // чтобы классификатор и поиск видели, что именно за видео или статья, а не только URL.
+    let preview = null
+    if (url) {
+      try {
+        preview = await fetchLinkPreview(url, { fetchImpl: fetchFn })
+      } catch {
+        preview = null
+      }
+    }
+    const previewText = preview ? formatLinkPreview(preview) : ''
+    const previewBare = Boolean(preview && isBareUrlMessage(text))
     const kind = url ? 'link' : 'note'
-    const description = text.slice(0, L.maxDescriptionChars)
-    const fallback = fallbackCard({ description, content: text, url, files: [] })
+    // Если автор прислал только ссылку, описанием считаем название ролика/страницы:
+    // так и запасная карточка без ИИ, и подсказка классификатору остаются осмысленными.
+    const description = (previewBare ? preview.title : text).slice(0, L.maxDescriptionChars)
+    const content = previewText ? `${text}\n\n${previewText}` : text
+    const fallback = fallbackCard({ description, content, url, files: [] })
     let materialId
     try {
       materialId = await insertMaterialRecord({
         description,
-        content: text,
+        content,
         url,
         kind,
         files: [],
@@ -1528,8 +1550,15 @@ export function createEngine({
       await sendMessage(chatId, T.addNoteFailed)
       return
     }
-    info('material saved', { materialId, kind: material.kind, aiStatus: material.ai_status, vectorStatus: material.vector_status, files: 0 })
-    await sendCardConfirmation(chatId, material, autoSaved ? T.autoEventSaved : '')
+    info('material saved', {
+      materialId,
+      kind: material.kind,
+      aiStatus: material.ai_status,
+      vectorStatus: material.vector_status,
+      files: 0,
+      linkPreview: preview ? preview.kind : 'none',
+    })
+    await sendCardConfirmation(chatId, material, autoSaved && !url ? T.autoEventSaved : '')
     await notifySubscribersSafe(material)
   }
 
@@ -1673,6 +1702,12 @@ export function createEngine({
    * безопасно ищем по архиву и ничего не сохраняем.
    */
   async function routeFreeformMessage(text, { userId, role }) {
+    // Сообщение только из ссылки (чаще всего YouTube): автор прислал материал — сохраняем;
+    // читатель может лишь спросить, есть ли такая ссылка в архиве. Маршрутизатор не нужен
+    // и не должен решать это по словам URL.
+    if (isBareUrlMessage(text)) {
+      return { intent: isAuthorRole(role) ? 'add' : 'question', source: 'rules' }
+    }
     const fast = fastIntent(text)
     if (fast) return { intent: fast, source: 'rules' }
     if (!ai?.enabled || typeof ai.detectMessageIntent !== 'function') {
@@ -1924,8 +1959,46 @@ export function createEngine({
   }
 
   async function handleSearch(chatId, userId, query) {
-    const text = String(query || '').trim()
+    let text = String(query || '').trim()
     if (!text) return
+    // Если в запросе есть ссылка, сначала проверяем, сохранена ли она, — ищем по самой ссылке,
+    // а не по словам «youtube», «watch» и т.п. среди названий файлов.
+    const rawUrl = extractFirstUrl(text)
+    const linkUrl = rawUrl ? canonicalLinkUrl(rawUrl) : ''
+    if (linkUrl) {
+      let byUrl = null
+      let lookupFailed = false
+      try {
+        byUrl = await store.findMaterialByUrl(linkUrl)
+      } catch {
+        lookupFailed = true
+      }
+      if (lookupFailed) {
+        warn('link lookup failed', {})
+        await sendMessage(chatId, T.searchFailed)
+        return
+      }
+      if (byUrl) {
+        await sendTyping(chatId)
+        try {
+          await deliverMaterial(chatId, byUrl.id)
+        } catch {
+          warn('search delivery failed', { materialId: byUrl.id })
+          await sendMessage(chatId, T.deliverFailed)
+        }
+        return
+      }
+      if (isBareUrlMessage(text)) {
+        await sendMessage(chatId, T.linkNotFound)
+        return
+      }
+      // «Найди вот это https://…» — ссылка уже проверена, ищем по остальному тексту сообщения.
+      text = text.replace(rawUrl, ' ').replace(/\s+/gu, ' ').trim()
+      if (!text || !queryTerms(text).length) {
+        await sendMessage(chatId, T.linkNotFound)
+        return
+      }
+    }
     if (!queryTerms(text).length) {
       await sendMessage(chatId, T.clarifyQuery)
       return

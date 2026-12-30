@@ -275,7 +275,10 @@ export function createFakeVector() {
 
 export const quietLogger = { warn() {}, error() {}, log() {} }
 
-export function makeHarness({ env = {}, ai: aiOverrides = {}, vector: vectorOverrides = {}, telegram: telegramOverrides = {}, storage = 'r2' } = {}) {
+export function makeHarness({
+  env = {}, ai: aiOverrides = {}, vector: vectorOverrides = {}, telegram: telegramOverrides = {},
+  storage = 'r2', fetchImpl = null,
+} = {}) {
   const { db, sqlite } = makeDb()
   const bucket = createR2()
   const kv = createFakeKv()
@@ -300,8 +303,12 @@ export function makeHarness({ env = {}, ai: aiOverrides = {}, vector: vectorOver
   const engine = createEngine({
     ai, vector, telegram, store, config,
     now: () => clock.current,
-    sleep: async () => { await new Promise(resolve => setImmediate(resolve)) },
+    // Небольшая реальная пауза вместо одного setImmediate: параллельные обновления альбома
+    // успевают добавить все фото до атомарного claim, и тест не зависит от порядка микрозадач.
+    sleep: async () => { await new Promise(resolve => setTimeout(resolve, 1)) },
     logger: quietLogger,
+    // По умолчанию тесты не ходят в сеть: чтение метаданных ссылки просто не удаётся.
+    fetchImpl: fetchImpl || (async () => { throw new Error('network disabled in tests') }),
   })
   return { db, sqlite, bucket: storage === 'r2' ? bucket : null, kv, store, telegram, ai, vector, config, clock, engine, env }
 }

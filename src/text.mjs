@@ -109,12 +109,23 @@ export function textSimilarity(a, b) {
   return intersection / (left.size + right.size - intersection)
 }
 
-const URL_RE = /https?:\/\/[^\s<>"')\]]+/iu
+// URL может содержать сбалансированные скобки (например, Function_(mathematics))
+// и IPv6-хост в квадратных скобках; хвостовая пунктуация обрезается вызывающим кодом.
+const URL_RE = /https?:\/\/(?:[^\s<>"'()\[\]]+|\([^\s<>"'()]*\)|\[[^\s<>"'\[\]]*\])+/giu
 
 export function extractFirstUrl(text) {
-  const match = URL_RE.exec(String(text ?? ''))
-  if (!match) return ''
-  return match[0].replace(/[.,;:!?]+$/u, '')
+  const match = extractUrls(text)[0]
+  return match ? match.replace(/[.,;:!?]+$/u, '') : ''
+}
+
+/** Все ссылки из текста (в порядке появления), без хвостовой пунктуации. */
+export function extractUrls(text) {
+  const found = []
+  for (const match of String(text ?? '').matchAll(URL_RE)) {
+    const url = match[0].replace(/[.,;:!?]+$/u, '')
+    if (url) found.push(url)
+  }
+  return found
 }
 
 /** Канонический вид ссылки для дедупликации: без хвостового слэша, с нижним регистром хоста. */
