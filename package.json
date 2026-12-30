@@ -1,0 +1,17 @@
+{
+  "name": "dsh-group-knowledge-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Архив группы — приватная база знаний в Telegram на Cloudflare Workers.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply group-archive-db --remote",
+    "setup": "node scripts/setup.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}

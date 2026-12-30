@@ -1,0 +1,44 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dsh-group-knowledge-bot",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Ежедневная уборка в 03:00 UTC (06:00 по Минску): старые входящие и лишняя история чата.
+  "triggers": { "crons": ["0 3 * * *"] },
+  "observability": { "enabled": true },
+  "ai": { "binding": "AI" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "group-archive-db",
+      "database_id": "8a3b57ae-e074-4a63-8298-0aeb3c0e8663",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Основной путь — R2 (binding FILES), но в этом аккаунте R2 ещё не активирован.
+  // Пока файлы хранятся в бесплатном KV. Код поддерживает оба варианта:
+  // после включения R2 создайте бакет, добавьте блок r2_buckets ниже и задеплойте снова.
+  // "r2_buckets": [
+  //   { "binding": "FILES", "bucket_name": "group-archive-files" }
+  // ],
+  "kv_namespaces": [
+    {
+      "binding": "FILES_KV",
+      "id": "402dbc97db0344b9a0d24537ddeb66cf"
+    }
+  ],
+  "vectorize": [
+    {
+      "binding": "VECTORIZE",
+      "index_name": "group-archive-index"
+    }
+  ],
+  "vars": {
+    "BOT_USERNAME": "po16neurobot",
+    "PER_USER_DAILY_LIMIT": "18",
+    "GLOBAL_DAILY_LIMIT": "200",
+    "RECENT_COUNT": "3"
+  }
+}
