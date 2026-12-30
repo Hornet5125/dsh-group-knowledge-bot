@@ -39,6 +39,8 @@
     "BOT_USERNAME": "po16neurobot",
     "PER_USER_DAILY_LIMIT": "30",
     "GLOBAL_DAILY_LIMIT": "0",
-    "RECENT_COUNT": "3"
+    "RECENT_COUNT": "3",
+    "CURRENT_SEMESTER": "3",
+    "FOLDER_PAGE_SIZE": "8"
   }
 }

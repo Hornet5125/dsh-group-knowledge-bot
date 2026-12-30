@@ -218,7 +218,7 @@ test('text note and link are stored with full content; description is not requir
   assert.match(h.ai.calls.classify[1], /https:\/\/example\.org\/physics\/diffusion/)
 })
 
-test('classification failure still saves files with «Без категории» and empty tags; /describe can fix the card', async () => {
+test('classification failure still saves files into «3 семестр / Без дисциплины» with empty tags; /describe can fix the card', async () => {
   const h = makeHarness()
   h.ai.failClassify = true
   h.telegram.files.set('fail-photo', { bytes: new TextEncoder().encode('important screenshot') })
@@ -227,13 +227,13 @@ test('classification failure still saves files with «Без категории�
   let material = await h.store.getMaterial(1)
   assert.ok(material, 'материал не потерян при сбое классификации')
   assert.equal(material.ai_status, 'failed')
-  assert.equal(material.category_path, 'Без категории')
+  assert.equal(material.category_path, '3 семестр / Без дисциплины')
   assert.deepEqual(material.tags, [])
   assert.equal(material.ai_status === 'ok', false)
   assert.equal(material.files.length, 1)
   assert.ok(h.bucket.objects.has(material.files[0].r2_key))
   const reply = sentTexts(h.telegram, ADMIN_ID).at(-1)
-  assert.match(reply, /Полка: Без категории/)
+  assert.match(reply, /Полка: 3 семестр \/ Без дисциплины/)
   assert.match(reply, /\/describe 1/)
   assert.equal(h.ai.calls.classify.length, 1)
 
@@ -267,7 +267,7 @@ test('when the AI quota is exhausted, materials are still saved and keyword sear
   await h.engine.handleUpdate(privateText('/add Лекция по физике: законы Ньютона и инерция', ADMIN))
   const second = await h.store.getMaterial(2)
   assert.equal(second.ai_status, 'skipped')
-  assert.equal(second.category_path, 'Без категории')
+  assert.equal(second.category_path, '3 семестр / Без дисциплины')
   assert.deepEqual(second.tags, [])
   assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /ИИ-лимит/)
   assert.equal(second.vector_status, 'skipped')

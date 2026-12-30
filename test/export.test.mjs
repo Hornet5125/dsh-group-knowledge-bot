@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  ADMIN_ID, DEFAULT_CARD, addFakeFile, callsOf, groupText, makeHarness, person, privateDocument, privatePhoto,
+  ADMIN_ID, DEFAULT_CARD, addFakeFile, callbackQuery, callsOf, groupText, makeHarness, person, privateDocument, privatePhoto,
   privateText, readZipEntries, seedUser, sentPhotoCaptions, sentTexts,
 } from './helpers.mjs'
 import { validateCard } from '../src/ai.mjs'
@@ -22,7 +22,7 @@ function examCard(now) {
   }, { now })
 }
 
-test('/files: an allowed reader gets the full listing with tags, purpose, dates, events and files', async () => {
+test('/files: an allowed reader browses folders of the active semester and opens a material by button', async () => {
   const h = makeHarness()
   const reader = await seedUser(h.store, 2001, { first_name: 'Маша', username: 'masha', allowed: 1 })
   addFakeFile(h.telegram, 'f1', 'photo bytes 1')
@@ -31,24 +31,43 @@ test('/files: an allowed reader gets the full listing with tags, purpose, dates,
 
   h.telegram.calls.length = 0
   await h.engine.handleUpdate(privateText('/files', reader))
-  const reply = sentTexts(h.telegram, reader.id).join('\n')
-  assert.match(reply, /#1 — Зачёт по БЖЧ/)
-  assert.match(reply, /Теги: #бжч #зачет/)
-  assert.match(reply, /Назначение: Зачёт 15 января 2027/)
-  assert.match(reply, /📅 Зачёт по БЖЧ: 15 января 2027, 10:00 · ауд\. 305/)
-  assert.match(reply, /photo-f1\.jpg — 13 Б · image\/jpeg/)
-  assert.match(reply, /Добавлено: 30\.12\.2026/)
-  assert.match(reply, /Материалов: 1 · файлов: 1/)
-  assert.equal(callsOf(h.telegram, 'sendDocument', reader.id).length, 0, 'короткий листинг отправляется текстом')
-  assert.equal(callsOf(h.telegram, 'sendPhoto', reader.id).length, 0, 'фото вместе с листингом не шлём')
+  const root = callsOf(h.telegram, 'sendMessage', reader.id).at(-1)
+  assert.match(root.params.text, /🗂 <b>3 семестр<\/b>/)
+  const rootButtons = root.params.reply_markup.inline_keyboard.flat()
+  assert.ok(rootButtons.every(button => button.callback_data !== 'fold:m:1'), 'на верхнем уровне только папки, без материалов')
+  const subject = rootButtons.find(button => button.text.includes('БЖЧ'))
+  assert.ok(subject, 'дисциплина показана папкой')
+  assert.ok(subject.callback_data.startsWith('fold:open:'))
+
+  await h.engine.handleUpdate(callbackQuery(reader, subject.callback_data, { id: 'cb-files-1', messageId: 10 }))
+  let view = callsOf(h.telegram, 'editMessageText', reader.id).at(-1)
+  assert.match(view.params.text, /3 семестр \/ БЖЧ/)
+  const subfolder = view.params.reply_markup.inline_keyboard.flat().find(button => button.text.includes('Зачёт'))
+  assert.ok(subfolder, 'внутри дисциплины — папка «Зачёт»')
+
+  await h.engine.handleUpdate(callbackQuery(reader, subfolder.callback_data, { id: 'cb-files-2', messageId: 10 }))
+  view = callsOf(h.telegram, 'editMessageText', reader.id).at(-1)
+  assert.match(view.params.text, /3 семестр \/ БЖЧ \/ Зачёт/)
+  const materialButton = view.params.reply_markup.inline_keyboard.flat().find(button => button.callback_data === 'fold:m:1')
+  assert.ok(materialButton)
+  assert.match(materialButton.text, /#1.*Зачёт по БЖЧ/)
+
+  await h.engine.handleUpdate(callbackQuery(reader, materialButton.callback_data, { id: 'cb-files-3', messageId: 10 }))
+  const photo = callsOf(h.telegram, 'sendPhoto', reader.id).at(-1)
+  assert.match(photo.params.caption, /#1 — Зачёт по БЖЧ/)
+  assert.match(photo.params.caption, /Полка: 3 семестр \/ БЖЧ \/ Зачёт/)
+  assert.match(photo.params.caption, /📅 Зачёт по БЖЧ: 15 января 2027, 10:00 · ауд\. 305/)
+  assert.match(photo.params.caption, /Теги: #бжч #зачет/)
 
   // /list — синоним /files.
   h.telegram.calls.length = 0
   await h.engine.handleUpdate(privateText('/list', reader))
-  assert.match(sentTexts(h.telegram, reader.id).join('\n'), /#1 — Зачёт по БЖЧ/)
+  assert.match(sentTexts(h.telegram, reader.id).join('\n'), /3 семестр/)
+  assert.equal(callsOf(h.telegram, 'sendDocument', reader.id).length, 0, 'листинг файлом больше не отправляется')
+  assert.equal(callsOf(h.telegram, 'sendPhoto', reader.id).length, 0, 'фото вместе со списком папок не шлём')
 })
 
-test('/files: when the listing does not fit into a message it is sent as a .txt document', async () => {
+test('/files: a folder with many materials is paginated instead of dumping every file at once', async () => {
   const h = makeHarness()
   const reader = await seedUser(h.store, 2001, { first_name: 'Маша', username: 'masha', allowed: 1 })
   const summary = 'Подробное описание материала с тегами, датой и назначением. '.repeat(6)
@@ -64,19 +83,27 @@ test('/files: when the listing does not fit into a message it is sent as a .txt 
       author_name: 'Андрей',
       search_text: summary,
       ai_status: 'ok',
+      category_path: '3 семестр / Без дисциплины',
     }, Date.parse('2026-12-30T09:00:00Z') + index)
   }
   await h.engine.handleUpdate(privateText('/files', reader))
-  const docs = callsOf(h.telegram, 'sendDocument', reader.id).filter(call => call.multipart)
-  assert.equal(docs.length, 1)
-  assert.equal(docs[0].file.filename, 'spisok-failov-2026-12-30.txt')
-  assert.equal(docs[0].file.mime, 'text/plain')
-  assert.match(docs[0].params.caption, /материалов — 12, файлов — 0/)
-  const text = new TextDecoder().decode(docs[0].file.bytes)
-  assert.match(text, /#1 — Материал 1/)
-  assert.match(text, /#12 — Материал 12/)
-  assert.match(text, /Теги: #тест #номер1/)
-  assert.equal(sentTexts(h.telegram, reader.id).length, 0, 'длинный листинг не дублируется в сообщении')
+  const root = callsOf(h.telegram, 'sendMessage', reader.id).at(-1)
+  const folder = root.params.reply_markup.inline_keyboard.flat().find(button => button.text.includes('Без дисциплины'))
+  assert.ok(folder)
+  await h.engine.handleUpdate(callbackQuery(reader, folder.callback_data, { id: 'cb-page-1', messageId: 10 }))
+  let view = callsOf(h.telegram, 'editMessageText', reader.id).at(-1)
+  assert.match(view.params.text, /Страница 1 из 2/)
+  let buttons = view.params.reply_markup.inline_keyboard.flat()
+  assert.equal(buttons.filter(button => button.callback_data.startsWith('fold:m:')).length, 8)
+  const next = buttons.find(button => button.text.includes('Вперёд'))
+  assert.ok(next)
+  await h.engine.handleUpdate(callbackQuery(reader, next.callback_data, { id: 'cb-page-2', messageId: 10 }))
+  view = callsOf(h.telegram, 'editMessageText', reader.id).at(-1)
+  assert.match(view.params.text, /Страница 2 из 2/)
+  buttons = view.params.reply_markup.inline_keyboard.flat()
+  assert.equal(buttons.filter(button => button.callback_data.startsWith('fold:m:')).length, 4)
+  assert.ok(buttons.some(button => button.callback_data === 'fold:open:root:0'), 'есть возврат на уровень выше')
+  assert.equal(callsOf(h.telegram, 'sendDocument', reader.id).length, 0, 'листинг .txt больше не отправляется')
 })
 
 test('/export: an allowed reader downloads a ZIP with listing, manifest and all files; a stranger gets nothing', async () => {
@@ -131,7 +158,7 @@ test('/export: an allowed reader downloads a ZIP with listing, manifest and all 
 test('/export and /files are honest about an empty archive; an archive over the limit is not built', async () => {
   const h = makeHarness()
   await h.engine.handleUpdate(privateText('/files', ADMIN))
-  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /листинга нет/)
+  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /пока нет материалов/)
   await h.engine.handleUpdate(privateText('/export', ADMIN))
   assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /экспортировать нечего/)
   await h.engine.handleUpdate(privateText('/dates', ADMIN))
@@ -141,7 +168,7 @@ test('/export and /files are honest about an empty archive; an archive over the 
   const created = Date.parse('2026-12-30T09:00:00Z')
   const id = await small.store.createMaterial({
     title: 'Большой файл', summary: 'Файл на 2 МБ.', description: '', content: '', kind: 'files', url: '',
-    category_id: null, category_path: 'Без категории', tags: [], events: [], author_id: ADMIN_ID, author_name: 'Андрей',
+    category_id: null, category_path: '3 семестр / Без дисциплины', tags: [], events: [], author_id: ADMIN_ID, author_name: 'Андрей',
     search_text: 'Большой файл', ai_status: 'ok', vector_status: 'none', created_at: created, updated_at: created,
   }, created)
   await small.store.addMaterialFiles(id, [{
@@ -171,7 +198,7 @@ test('an author can send an exam/credit date as a plain message: it is saved, AI
   h.telegram.calls.length = 0
   await h.engine.handleUpdate(privateText('/dates', ADMIN))
   const dates = sentTexts(h.telegram, ADMIN_ID).at(-1)
-  assert.match(dates, /Ближайшие даты из архива/)
+  assert.match(dates, /Ближайшие даты · 3 семестр/)
   assert.match(dates, /Зачёт по БЖЧ: 15 января 2027, 10:00 · ауд\. 305/)
   assert.match(dates, /#1 «Зачёт по БЖЧ»/)
 

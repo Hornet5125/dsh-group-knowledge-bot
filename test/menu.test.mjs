@@ -75,7 +75,7 @@ test('menu:dates and menu:files open content with a back-to-menu button; dates a
     kind: 'note',
     url: '',
     category_id: null,
-    category_path: 'История / Зачёт',
+    category_path: '3 семестр / История / Зачёт',
     tags: ['история'],
     events: [{ kind: 'зачёт', subject: 'История', date: '2027-01-15', time: '10:35', place: '' }],
     author_id: ADMIN_ID,
@@ -91,7 +91,7 @@ test('menu:dates and menu:files open content with a back-to-menu button; dates a
 
   let last = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)
   assert.equal(last.params.parse_mode, 'HTML')
-  assert.match(last.params.text, /Ближайшие даты из архива/)
+  assert.match(last.params.text, /Ближайшие даты · 3 семестр/)
   assert.match(last.params.text, /<b>📅 [^<]*15 января 2027, 10:35<\/b>/)
   assert.match(last.params.text, /&lt;по истории&gt; &amp; всё/)
   assert.doesNotMatch(last.params.text, /<по истории>/)
@@ -99,7 +99,9 @@ test('menu:dates and menu:files open content with a back-to-menu button; dates a
 
   await h.engine.handleUpdate(callbackQuery(ADMIN, 'menu:files', { id: 'cb-files', messageId: 2 }))
   last = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)
-  assert.deepEqual(menuButtons(last), ['menu:home'])
+  const fileButtons = menuButtons(last)
+  assert.ok(fileButtons.includes('menu:home'), 'в папке есть возврат в меню')
+  assert.ok(fileButtons.some(data => data.startsWith('fold:open:')), 'сначала показываются папки, а не файлы')
 })
 
 test('a whitelisted reader sees no contact or settings buttons in the main menu', async () => {
@@ -163,7 +165,7 @@ test('material cards escape user content and are sent with HTML parse mode', asy
     kind: 'note',
     url: '',
     category_id: null,
-    category_path: 'Тест / <папка>',
+    category_path: '3 семестр / Тест / <папка>',
     tags: ['<тег>'],
     events: [],
     author_id: ADMIN_ID,

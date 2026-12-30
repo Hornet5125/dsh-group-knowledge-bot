@@ -15,6 +15,10 @@ import {
   archivePathForFile, buildListing, buildManifest, dateStamp, exportReadme, formatBytes, formatDate, formatDateTime,
 } from './catalog.mjs'
 import { buildZip } from './zip.mjs'
+import {
+  FALLBACK_SUBJECT, ROOT_KEY, buildFolderTree, categoryPathFromFields, fallbackCategory, findFolder, folderSegments,
+  folderView, inCurrentSemester, materialFolderPath, normalizeCategoryForSave,
+} from './folders.mjs'
 
 const SEND_WORDS = new Set([
   'скинь', 'скиньте', 'пришли', 'пришлите', 'дай', 'дайте', 'покажи', 'покажите',
@@ -156,6 +160,8 @@ export function createEngine({
   const adminId = String(config.adminId || '')
   const botUsername = String(config.botUsername || '').toLowerCase()
   const groupChatId = String(config.groupChatId || '')
+  // Активный семестр: поиск и выдача — только в его пределах, новые материалы — в его папку.
+  const activeSemester = config.currentSemester || '3 семестр'
   // Чтение метаданных ссылок (YouTube oEmbed, Open Graph) идёт через fetch;
   // в тестах он подменяется, чтобы не ходить в сеть.
   const fetchFn = typeof fetchImpl === 'function'
@@ -375,7 +381,7 @@ export function createEngine({
   function mainMenuKeyboard(role = 'reader') {
     const rows = [
       [{ text: '📚 Последние', callback_data: 'menu:recent' }, { text: '📅 Даты', callback_data: 'menu:dates' }],
-      [{ text: '🗂 Все файлы', callback_data: 'menu:files' }, { text: '🗜 Экспорт', callback_data: 'menu:export' }],
+      [{ text: '🗂 Файлы и папки', callback_data: 'menu:files' }, { text: '🗜 Экспорт', callback_data: 'menu:export' }],
       [{ text: '🎄 Поздравить', callback_data: 'menu:newyear' }, { text: '❓ Помощь', callback_data: 'menu:help' }],
     ]
     if (role === 'admin') rows.push([{ text: '⚙️ Настройки', callback_data: 'menu:settings' }])
@@ -1045,7 +1051,7 @@ export function createEngine({
   function buildCardHeader(material) {
     const lines = [
       `<b>#${material.id} — ${escapeHtml(material.title || 'Без названия')}</b>`,
-      `📁 Полка: ${escapeHtml(material.category_path || 'Без категории')}`,
+      `📁 Полка: ${escapeHtml(materialFolderPath(material, activeSemester))}`,
     ]
     const body = String(material.summary || material.description || '').trim()
     if (body) lines.push('', escapeHtml(body))
@@ -1060,7 +1066,7 @@ export function createEngine({
   function formatNoteText(material) {
     const lines = [
       `<b>#${material.id} — ${escapeHtml(material.title || 'Без названия')}</b>`,
-      `📁 Полка: ${escapeHtml(material.category_path || 'Без категории')}`,
+      `📁 Полка: ${escapeHtml(materialFolderPath(material, activeSemester))}`,
     ]
     if (material.summary) lines.push('', escapeHtml(material.summary))
     const content = String(material.content || '').trim()
@@ -1188,7 +1194,7 @@ export function createEngine({
             url: material.url,
             files: material.files,
             today: formatDate(nowMs(), L.utcOffsetHours),
-          }), { now: now() })
+          }), { now: now(), semester: activeSemester })
           aiOutcome = 'ok'
         } catch (error) {
           aiOutcome = 'failed'
@@ -1212,14 +1218,31 @@ export function createEngine({
     card = { ...card, events: freshEvents.length ? freshEvents : keptEvents }
 
     let categoryId = null
-    let categoryPath = 'Без категории'
+    let categoryPath = categoryPathFromFields(fallbackCategory(activeSemester))
     if (aiOutcome === 'ok') {
-      const category = await store.upsertCategory(card.categoryFields || {}, nowMs())
+      // Семестр всегда активный: модель могла не указать его или ошибиться.
+      const fields = normalizeCategoryForSave(card.categoryFields || {}, activeSemester)
+      const category = await store.upsertCategory(fields, nowMs())
       categoryId = category.id
       categoryPath = category.path
     } else if (preserveCard) {
-      categoryId = material.category_id
-      categoryPath = material.category_path || 'Без категории'
+      // Описание дополнили без пересборки карточки: путь сохраняем, но приводим к виду
+      // «семестр / дисциплина / ...» (старые записи без семестра получают активный).
+      const segments = folderSegments(material.category_path, activeSemester)
+      const fields = {
+        semester: segments[0],
+        subject: segments[1] || FALLBACK_SUBJECT,
+        work: segments[2] || '',
+        type: segments.slice(3).join(' / '),
+      }
+      const category = await store.upsertCategory(fields, nowMs())
+      categoryId = category.id
+      categoryPath = category.path
+    } else {
+      // Без ИИ материал всё равно попадает в папку активного семестра, чтобы его можно было найти.
+      const category = await store.upsertCategory(fallbackCategory(activeSemester), nowMs())
+      categoryId = category.id
+      categoryPath = category.path
     }
 
     const searchText = buildSearchText({
@@ -1320,6 +1343,9 @@ export function createEngine({
 
   async function insertMaterialRecord({ description, content = '', url = '', kind, files = [], authorId, authorName, fallback }) {
     const timestamp = nowMs()
+    // Материал с самого начала лежит в папке активного семестра: если ИИ не сработает,
+    // он всё равно будет виден в /files и найдётся по словам.
+    const category = await store.upsertCategory(fallbackCategory(activeSemester), timestamp)
     const searchText = buildSearchText({
       title: fallback.title,
       summary: fallback.summary,
@@ -1327,7 +1353,7 @@ export function createEngine({
       content,
       url,
       tags: [],
-      categoryPath: 'Без категории',
+      categoryPath: category.path,
       events: fallback.events || [],
     })
     const id = await store.createMaterial({
@@ -1337,8 +1363,8 @@ export function createEngine({
       content,
       kind,
       url,
-      category_id: null,
-      category_path: 'Без категории',
+      category_id: category.id,
+      category_path: category.path,
       tags: [],
       events: fallback.events || [],
       author_id: authorId,
@@ -1350,7 +1376,16 @@ export function createEngine({
       updated_at: timestamp,
     }, timestamp)
     if (!Number.isInteger(id) || id <= 0) throw new Error('material insert failed')
-    if (files.length) await store.addMaterialFiles(id, files, timestamp)
+    if (files.length) {
+      try {
+        await store.addMaterialFiles(id, files, timestamp)
+      } catch (error) {
+        // Не оставляем материал-сироту без файлов: если запись файлов не удалась,
+        // убираем только что созданную строку материала (общие R2-объекты не трогаем).
+        try { await store.deleteMaterial(id) } catch { warn('orphan material cleanup failed', { materialId: id }) }
+        throw error
+      }
+    }
     return id
   }
 
@@ -1404,7 +1439,7 @@ export function createEngine({
     const kept = []
     const duplicateIds = []
     for (const file of uniqueBySha) {
-      const existing = await store.findExistingMaterialBySha(file.sha256)
+      const existing = await store.findExistingMaterialBySha(file.sha256, { semester: activeSemester })
       if (existing) {
         if (!duplicateIds.includes(existing.id)) duplicateIds.push(existing.id)
       } else {
@@ -1449,7 +1484,7 @@ export function createEngine({
         fallback,
       })
     } catch {
-      const existing = finalFiles.length ? await store.findExistingMaterialBySha(finalFiles[0].sha256) : null
+      const existing = finalFiles.length ? await store.findExistingMaterialBySha(finalFiles[0].sha256, { semester: activeSemester }) : null
       if (existing) {
         await sendMessage(chatId, T.duplicateMaterial(existing.id))
       } else {
@@ -1494,13 +1529,13 @@ export function createEngine({
     const rawUrl = extractFirstUrl(text)
     const url = rawUrl ? canonicalLinkUrl(rawUrl) : ''
     if (url) {
-      const byUrl = await store.findMaterialByUrl(url)
+      const byUrl = await store.findMaterialByUrl(url, { semester: activeSemester })
       if (byUrl) {
         await sendMessage(chatId, T.duplicateUrl(byUrl.id))
         return
       }
     }
-    const similar = await store.findSimilarTextMaterial(text, S.dedupeSimilarity)
+    const similar = await store.findSimilarTextMaterial(text, S.dedupeSimilarity, { semester: activeSemester })
     if (similar) {
       await sendMessage(chatId, T.duplicateNote(similar.id))
       return
@@ -1677,7 +1712,7 @@ export function createEngine({
       await stageError(chatId, error)
       return
     }
-    const existing = await store.findExistingMaterialBySha(staged.sha256)
+    const existing = await store.findExistingMaterialBySha(staged.sha256, { semester: activeSemester })
     if (existing) {
       await store.deleteObject(staged.r2_key).catch(() => {})
       await sendMessage(chatId, T.duplicateMaterial(existing.id))
@@ -1938,7 +1973,7 @@ export function createEngine({
     const terms = queryTerms(query)
     let lexical = []
     try {
-      lexical = await store.lexicalSearch(terms, buildFtsQuery(terms), S.lexicalLimit)
+      lexical = await store.lexicalSearch(terms, buildFtsQuery(terms), S.lexicalLimit, { semester: activeSemester })
     } catch (error) {
       warn('lexical search failed', {})
       throw error
@@ -1978,11 +2013,16 @@ export function createEngine({
     const missingIds = [...semanticScores.keys()].filter(id => !rowsById.has(id))
     if (missingIds.length) {
       try {
-        const extra = await store.getMaterialsByIds(missingIds)
+        const extra = await store.getMaterialsByIds(missingIds, { semester: activeSemester })
         for (const material of extra) rowsById.set(material.id, material)
       } catch {
         warn('semantic candidates lookup failed', {})
       }
+    }
+
+    // Страховка на случай, если хранилище вернуло материал другого семестра.
+    for (const [id, material] of rowsById) {
+      if (!inCurrentSemester(material.category_path, activeSemester)) rowsById.delete(id)
     }
 
     const exact = []
@@ -2041,7 +2081,7 @@ export function createEngine({
       let byUrl = null
       let lookupFailed = false
       try {
-        byUrl = await store.findMaterialByUrl(linkUrl)
+        byUrl = await store.findMaterialByUrl(linkUrl, { semester: activeSemester })
       } catch {
         lookupFailed = true
       }
@@ -2106,7 +2146,7 @@ export function createEngine({
         buildAnswer(best),
         '',
         `📌 Источник: #${best.id} — «${escapeHtml(best.title)}»`,
-        `📁 Полка: ${escapeHtml(best.category_path || 'Без категории')}`,
+        `📁 Полка: ${escapeHtml(materialFolderPath(best, activeSemester))}`,
       ]
       if (others.length) lines.push('', T.otherResults(others))
       await sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' })
@@ -2185,7 +2225,7 @@ export function createEngine({
   async function handleRecent(chatId) {
     let materials
     try {
-      materials = await store.getRecentMaterials(L.recentCount)
+      materials = await store.getRecentMaterials(L.recentCount, { semester: activeSemester })
     } catch {
       await sendMessage(chatId, T.searchFailed)
       return
@@ -2218,7 +2258,7 @@ export function createEngine({
     }
     let material
     try { material = await store.getMaterial(id) } catch { material = null }
-    if (!material) {
+    if (!material || !inCurrentSemester(material.category_path, activeSemester)) {
       await sendMessage(chatId, T.notFound(id))
       return
     }
@@ -2309,7 +2349,7 @@ export function createEngine({
   async function handleDates(chatId, args, { withMenu = false } = {}) {
     let materials
     try {
-      materials = await store.listAllMaterials()
+      materials = await store.listAllMaterials({ semester: activeSemester })
     } catch {
       await sendMessage(chatId, T.searchFailed)
       return
@@ -2322,47 +2362,92 @@ export function createEngine({
     })
   }
 
-  async function handleFiles(chatId, { withMenu = false } = {}) {
-    const menu = withMenu ? { reply_markup: menuBackKeyboard() } : {}
+  function folderKeyboard(node, view) {
+    const rows = []
+    for (const entry of view.entries) {
+      if (entry.type === 'folder') {
+        rows.push([{ text: `📁 ${truncateText(entry.name, 40)} (${entry.total})`, callback_data: `fold:open:${entry.key}:0` }])
+      } else {
+        rows.push([{ text: `📄 #${entry.id} ${truncateText(entry.title, 40)}`, callback_data: `fold:m:${entry.id}` }])
+      }
+    }
+    const paging = []
+    if (view.page > 0) paging.push({ text: T.folderPrev, callback_data: `fold:open:${node.key}:${view.page - 1}` })
+    if (view.page < view.pages - 1) paging.push({ text: T.folderNext, callback_data: `fold:open:${node.key}:${view.page + 1}` })
+    if (paging.length) rows.push(paging)
+    const bottom = []
+    if (node.parent) bottom.push({ text: T.folderBack, callback_data: `fold:open:${node.parent.key}:0` })
+    bottom.push({ text: T.folderMenu, callback_data: 'menu:home' })
+    rows.push(bottom)
+    return { inline_keyboard: rows }
+  }
+
+  function folderMessage(node, view) {
+    const lines = [T.folderTitle(node.path)]
+    if (!view.total) {
+      lines.push('', T.folderEmpty)
+      return lines.join('\n')
+    }
+    lines.push(T.folderStats({ folders: view.folderCount, here: view.hereCount, total: node.total }))
+    if (view.pages > 1) lines.push(T.folderPage(view.page + 1, view.pages))
+    lines.push('', T.folderHint)
+    return lines.join('\n')
+  }
+
+  /**
+   * Показать папку активного семестра. Сначала подпапки, затем материалы, лежащие прямо
+   * в ней. Переход по кнопке редактирует сообщение на месте; команда /files присылает новое.
+   */
+  async function showFolder(chatId, { key = ROOT_KEY, page = 0, messageId = null } = {}) {
     let materials
     try {
-      materials = await store.listAllMaterials()
+      materials = await store.listAllMaterials({ semester: activeSemester })
     } catch {
       await sendMessage(chatId, T.filesFailed)
       return
     }
-    if (!materials.length) {
-      await sendMessage(chatId, T.filesEmpty, menu)
+    const root = buildFolderTree(materials, activeSemester)
+    if (!root.total) {
+      await sendMessage(chatId, T.folderRootEmpty(activeSemester), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
       return
     }
-    const listing = buildListing(materials, { generatedAt: nowMs(), utcOffsetHours: L.utcOffsetHours })
-    if (listing.length <= L.maxReplyChars - 100) {
-      await sendMessage(chatId, listing, menu)
-      return
-    }
-    const fileCount = materials.reduce((sum, material) => sum + (material.files?.length || 0), 0)
-    const filename = `spisok-failov-${dateStamp(nowMs(), L.utcOffsetHours)}.txt`
-    try {
-      await telegram.callMultipart('sendDocument', {
-        chat_id: chatId,
-        caption: T.filesFileCaption(materials.length, fileCount),
-        ...menu,
-      }, 'document', {
-        bytes: new TextEncoder().encode(listing),
-        filename,
-        mime: 'text/plain',
+    const node = findFolder(root, key)
+    if (!node) {
+      await sendMessage(chatId, T.folderNotFound, {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: T.folderOpenAgain, callback_data: `fold:open:${ROOT_KEY}:0` }],
+            [{ text: T.folderMenu, callback_data: 'menu:home' }],
+          ],
+        },
       })
-    } catch (error) {
-      warn('listing file send failed', { error: String(error?.name || 'Error') })
-      await sendMessage(chatId, T.filesFailed)
+      return
     }
+    const view = folderView(node, { page, pageSize: L.folderPageSize || 8 })
+    const text = folderMessage(node, view)
+    const options = { parse_mode: 'HTML', reply_markup: folderKeyboard(node, view) }
+    if (messageId) {
+      try {
+        await telegram.call('editMessageText', { chat_id: chatId, message_id: messageId, text, ...options })
+        return
+      } catch (error) {
+        if (/message is not modified/iu.test(String(error?.message || ''))) return
+        warn('folder message edit failed', {})
+      }
+    }
+    await sendMessage(chatId, text, options)
+  }
+
+  async function handleFiles(chatId) {
+    await showFolder(chatId, { key: ROOT_KEY, page: 0 })
   }
 
   /** ZIP со всеми файлами, листингом, materials.json и README. Только в личке. */
   async function handleExport(chatId) {
     let materials
     try {
-      materials = await store.listAllMaterials()
+      materials = await store.listAllMaterials({ semester: activeSemester })
     } catch {
       await sendMessage(chatId, T.exportFailed)
       return
@@ -2382,7 +2467,11 @@ export function createEngine({
     }
     try { await telegram.call('sendChatAction', { chat_id: chatId, action: 'upload_document' }) } catch { /* не критично */ }
 
-    const listing = buildListing(materials, { generatedAt, utcOffsetHours: L.utcOffsetHours })
+    const listing = buildListing(materials, {
+      generatedAt,
+      utcOffsetHours: L.utcOffsetHours,
+      title: `📚 Архив группы — ${activeSemester} — листинг файлов`,
+    })
     const entries = []
     const fileEntries = new Map()
     let filesCount = 0
@@ -2460,7 +2549,7 @@ export function createEngine({
       return
     }
     const material = await store.getMaterial(id)
-    if (!material) {
+    if (!material || !inCurrentSemester(material.category_path, activeSemester)) {
       await sendMessage(chatId, T.notFound(id))
       return
     }
@@ -2671,7 +2760,7 @@ export function createEngine({
         return
       case 'files':
       case 'list':
-        await handleFiles(chatId, { withMenu: true })
+        await handleFiles(chatId)
         return
       case 'export':
         await handleExport(chatId)
@@ -2914,7 +3003,7 @@ export function createEngine({
     const userId = String(from?.id ?? '')
     // Telegram ждёт ответ на callback, иначе кнопка «крутится». Ошибка ответа не критична.
     try { await telegram.call('answerCallbackQuery', { callback_query_id: query.id }) } catch { /* не критично */ }
-    if ((!data.startsWith('contact:') && !data.startsWith('menu:') && !data.startsWith('newyear:')) || !from || from.is_bot || !chatId) return
+    if ((!data.startsWith('contact:') && !data.startsWith('menu:') && !data.startsWith('newyear:') && !data.startsWith('fold:')) || !from || from.is_bot || !chatId) return
     if (query?.message?.chat?.type !== 'private' || chatId !== userId) return
 
     let user
@@ -2977,6 +3066,37 @@ export function createEngine({
       await sendAccessInfo(chatId, userId)
       return
     }
+    if (data.startsWith('fold:')) {
+      const action = data.slice('fold:'.length)
+      const open = /^open:([a-z0-9]+)(?::(\d+))?$/u.exec(action)
+      if (open) {
+        await showFolder(chatId, {
+          key: open[1],
+          page: Number(open[2] || 0),
+          messageId: query?.message?.message_id ?? null,
+        })
+        return
+      }
+      const materialMatch = /^m:(\d+)$/u.exec(action)
+      if (materialMatch) {
+        const id = Number(materialMatch[1])
+        let material = null
+        try { material = await store.getMaterial(id) } catch { material = null }
+        if (!material || !inCurrentSemester(material.category_path, activeSemester)) {
+          await sendMessage(chatId, T.folderMaterialGone)
+          return
+        }
+        try {
+          await deliverMaterial(chatId, material)
+        } catch {
+          warn('folder material delivery failed', { materialId: id })
+          await sendMessage(chatId, T.deliverFailed)
+        }
+        return
+      }
+      await sendMessage(chatId, T.folderNotFound)
+      return
+    }
     const action = data.slice('menu:'.length)
     switch (action) {
       case 'home':
@@ -2995,7 +3115,7 @@ export function createEngine({
         await handleDates(chatId, '', { withMenu: true })
         return
       case 'files':
-        await handleFiles(chatId, { withMenu: true })
+        await handleFiles(chatId)
         return
       case 'export':
         await handleExport(chatId)

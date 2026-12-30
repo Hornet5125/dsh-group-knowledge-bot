@@ -99,7 +99,7 @@ async function seedCatalog(h) {
     summary: 'Как оформить титульный лист, ссылки и список литературы по ГОСТ.',
     content: 'Титульный лист, нумерация страниц, ссылки, список литературы, шрифт и поля.',
     created_at: base + 300_000,
-    categoryPath: 'Общее / Оформление / Методичка',
+    categoryPath: '3 семестр / Общее / Оформление / Методичка',
     tags: ['оформление', 'гост', 'отчёт'],
   })
   const material6 = await seedMaterial(h, {
@@ -187,7 +187,7 @@ test('no exact match: honestly says «В базе пока нет» and shows 2�
 
   await h.engine.handleUpdate(privateText('методичка по электротехнике для лабы', ADMIN))
   const withNear = sentTexts(h.telegram, ADMIN_ID).at(-1)
-  assert.match(withNear, /В базе пока нет точного совпадения/)
+  assert.match(withNear, /В 3 семестре пока нет точного совпадения/)
   assert.match(withNear, /Вот что есть близкого:/)
   assert.match(withNear, /#6 — Электротехника: цепи переменного тока/)
   assert.match(withNear, /\/get <номер>/)
@@ -196,7 +196,7 @@ test('no exact match: honestly says «В базе пока нет» and shows 2�
 
   await h.engine.handleUpdate(privateText('квантовая хромодинамика и глюоны', ADMIN))
   const withoutNear = sentTexts(h.telegram, ADMIN_ID).at(-1)
-  assert.match(withoutNear, /В базе пока нет точного совпадения/)
+  assert.match(withoutNear, /В 3 семестре пока нет точного совпадения/)
   assert.match(withoutNear, /Ничего близкого тоже не нашлось/)
   assert.match(withoutNear, /\/recent/)
   assert.equal(callsOf(h.telegram, 'sendMediaGroup').length, 0)
@@ -270,7 +270,7 @@ test('when the daily AI quota is spent, search still works by keywords and says 
 
   await h.engine.handleUpdate(privateText('методичка по электротехнике для лабы', ADMIN))
   const noExact = sentTexts(h.telegram, ADMIN_ID).at(-1)
-  assert.match(noExact, /В базе пока нет точного совпадения/)
+  assert.match(noExact, /В 3 семестре пока нет точного совпадения/)
   assert.match(noExact, /#6 — Электротехника/)
   assert.match(noExact, /ИИ-лимит на сегодня исчерпан, поэтому искал по словам/)
   assert.equal(h.ai.calls.embed.length, 0)
@@ -409,7 +409,7 @@ test('group /pull reports no match honestly in the group', async () => {
 
   await h.engine.handleUpdate(groupText(GROUP, member, '/pull квантовая хромодинамика'))
   const reply = sentTexts(h.telegram, GROUP).at(-1)
-  assert.match(reply, /В базе пока нет точного совпадения/)
+  assert.match(reply, /В 3 семестре пока нет точного совпадения/)
   assert.equal(callsOf(h.telegram, 'sendPhoto').length, 0)
   assert.equal(callsOf(h.telegram, 'sendDocument').length, 0)
 })
@@ -471,7 +471,7 @@ test('notifications are off by default, go only to opted-in subscribers in DM, o
   await h.engine.handleUpdate(privateText('/add Конспект про клеточное дыхание и митохондрии', ADMIN))
   const notices = sentTexts(h.telegram, subscriber.id).filter(text => /Новое в базе/.test(text))
   assert.equal(notices.length, 1, 'одно уведомление на материал')
-  assert.match(notices[0], /^Новое в базе: #2 · Биология \/ Конспект — «Клеточное дыхание» \(добавил Андрей\)\./)
+  assert.match(notices[0], /^Новое в базе: #2 · 3 семестр \/ Биология \/ Конспект — «Клеточное дыхание» \(добавил Андрей\)\./)
   assert.match(notices[0], /\/get 2/)
   assert.equal(sentTexts(h.telegram, 2002).filter(text => /Новое в базе/.test(text)).length, 0, 'второй участник не подписан')
   assert.equal(sentTexts(h.telegram, GROUP_TEST_CHAT).filter(text => /Новое в базе/.test(text)).length, 0)

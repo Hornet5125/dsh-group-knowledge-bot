@@ -63,6 +63,20 @@ export function createStore({ db, bucket, kv = null }) {
     return Number(info?.meta?.changes ?? info?.changes ?? 0)
   }
 
+  /**
+   * Ограничение выборки активным семестром: путь должен начинаться с «<семестр> / »
+   * или быть ровно «<семестр>». Старые записи без семестра переносит миграция 0008,
+   * поэтому подстрочные эвристики здесь не нужны.
+   */
+  function semesterFilter(semester, column = 'category_path') {
+    const label = String(semester || '').trim()
+    if (!label) return { sql: '', params: [] }
+    return {
+      sql: ` AND (${column} = ? OR ${column} LIKE ?)`,
+      params: [label, `${label} / %`],
+    }
+  }
+
   // ---------- R2 ----------
   function bytesToArrayBuffer(value) {
     const bytes = value instanceof Uint8Array ? value : new Uint8Array(value)
@@ -284,22 +298,25 @@ export function createStore({ db, bucket, kv = null }) {
     return material
   }
 
-  async function getMaterialsByIds(ids = []) {
+  async function getMaterialsByIds(ids = [], options = {}) {
     const clean = [...new Set(ids.map(Number).filter(Number.isInteger).filter(id => id > 0))]
     if (!clean.length) return []
     const placeholders = clean.map(() => '?').join(', ')
-    const rows = await all(`SELECT * FROM materials WHERE id IN (${placeholders})`, ...clean)
+    const scope = semesterFilter(options.semester)
+    const rows = await all(`SELECT * FROM materials WHERE id IN (${placeholders})${scope.sql}`, ...clean, ...scope.params)
     return rows.map(rowToMaterial)
   }
 
-  async function getRecentMaterials(limit = 3) {
-    const rows = await all('SELECT * FROM materials ORDER BY id DESC LIMIT ?', Number(limit))
+  async function getRecentMaterials(limit = 3, options = {}) {
+    const scope = semesterFilter(options.semester)
+    const rows = await all(`SELECT * FROM materials WHERE 1 = 1${scope.sql} ORDER BY id DESC LIMIT ?`, ...scope.params, Number(limit))
     return rows.map(rowToMaterial)
   }
 
   /** Все материалы с файлами — для листинга (/files) и экспорта (/export). Сортировка по номеру. */
-  async function listAllMaterials() {
-    const rows = await all('SELECT * FROM materials ORDER BY id')
+  async function listAllMaterials(options = {}) {
+    const scope = semesterFilter(options.semester)
+    const rows = await all(`SELECT * FROM materials WHERE 1 = 1${scope.sql} ORDER BY id`, ...scope.params)
     const materials = rows.map(rowToMaterial)
     const byId = new Map(materials.map(material => [material.id, material]))
     for (const material of materials) material.files = []
@@ -311,27 +328,31 @@ export function createStore({ db, bucket, kv = null }) {
     return materials
   }
 
-  async function findExistingMaterialBySha(sha256) {
+  async function findExistingMaterialBySha(sha256, options = {}) {
+    const scope = semesterFilter(options.semester, 'm.category_path')
     const row = await first(
       `SELECT m.id, m.title FROM material_files f
        JOIN materials m ON m.id = f.material_id
-       WHERE f.sha256 = ? ORDER BY m.id LIMIT 1`,
-      String(sha256),
+       WHERE f.sha256 = ?${scope.sql} ORDER BY m.id LIMIT 1`,
+      String(sha256), ...scope.params,
     )
     return row ? { id: Number(row.id), title: row.title } : null
   }
 
-  async function findMaterialByUrl(url) {
+  async function findMaterialByUrl(url, options = {}) {
     const value = String(url || '').trim()
     if (!value) return null
-    const row = await first('SELECT id, title, url FROM materials WHERE url = ? ORDER BY id LIMIT 1', value)
+    const scope = semesterFilter(options.semester)
+    const row = await first(`SELECT id, title, url FROM materials WHERE url = ?${scope.sql} ORDER BY id LIMIT 1`, value, ...scope.params)
     return row ? { id: Number(row.id), title: row.title, url: row.url } : null
   }
 
   /** Ищем почти дословный повтор среди заметок и ссылок (Jaccard по основам ≥ порога). */
-  async function findSimilarTextMaterial(text, threshold = 0.88) {
+  async function findSimilarTextMaterial(text, threshold = 0.88, options = {}) {
+    const scope = semesterFilter(options.semester)
     const rows = await all(
-      "SELECT id, title, description, content, kind FROM materials WHERE kind IN ('note', 'link') ORDER BY id DESC LIMIT 500",
+      `SELECT id, title, description, content, kind FROM materials WHERE kind IN ('note', 'link')${scope.sql} ORDER BY id DESC LIMIT 500`,
+      ...scope.params,
     )
     let best = null
     for (const row of rows) {
@@ -361,18 +382,20 @@ export function createStore({ db, bucket, kv = null }) {
   }
 
   /** FTS5 с подстраховкой LIKE. Ошибка FTS не роняет поиск. */
-  async function lexicalSearch(terms, ftsQuery, limit = 24) {
+  async function lexicalSearch(terms, ftsQuery, limit = 24, options = {}) {
     const safeTerms = (terms || []).filter(Boolean)
     if (!safeTerms.length) return []
+    const ftsScope = semesterFilter(options.semester, 'm.category_path')
+    const likeScope = semesterFilter(options.semester)
     let rows = []
     if (ftsQuery) {
       try {
         rows = await all(
           `SELECT m.* FROM materials_fts
            JOIN materials m ON m.id = materials_fts.rowid
-           WHERE materials_fts MATCH ?
+           WHERE materials_fts MATCH ?${ftsScope.sql}
            ORDER BY bm25(materials_fts) LIMIT ?`,
-          ftsQuery, Number(limit),
+          ftsQuery, ...ftsScope.params, Number(limit),
         )
       } catch {
         console.warn('FTS query failed, switching to LIKE')
@@ -383,8 +406,8 @@ export function createStore({ db, bucket, kv = null }) {
       const conditions = safeTerms.map(() => "search_text LIKE ? ESCAPE '\\'").join(' OR ')
       const patterns = safeTerms.map(term => `%${escapeLike(term)}%`)
       rows = await all(
-        `SELECT * FROM materials WHERE ${conditions} ORDER BY created_at DESC, id DESC LIMIT ?`,
-        ...patterns, Number(limit),
+        `SELECT * FROM materials WHERE (${conditions})${likeScope.sql} ORDER BY created_at DESC, id DESC LIMIT ?`,
+        ...patterns, ...likeScope.params, Number(limit),
       )
     }
     return rows.map(rowToMaterial)

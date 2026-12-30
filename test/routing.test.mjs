@@ -117,7 +117,7 @@ test('«зачёт по истории 10:35» is saved without /add, and «ко
   assert.deepEqual(material.events, [{ kind: 'зачёт', subject: 'История', date: '', time: '10:35', place: '' }])
   const saved = sentTexts(h.telegram, ADMIN_ID).join('\n')
   assert.match(saved, /#1 — Зачёт по истории/)
-  assert.match(saved, /Полка: История \/ Зачёт/)
+  assert.match(saved, /Полка: 3 семестр \/ История \/ Зачёт/)
   assert.match(saved, /время 10:35 \(дата не указана\)/)
   assert.match(saved, /сохранил её как материал/)
   assert.equal(h.ai.calls.route.length, 0, 'очевидное объявление не тратит вызов маршрутизатора')
@@ -164,7 +164,7 @@ test('free-form new information is routed to add by AI, saved, and filed by the 
   assert.equal(count(h, 'materials'), 1, 'ИИ распознал новую информацию и сохранил её')
   const material = await h.store.getMaterial(1)
   assert.equal(material.title, 'Лаба 2, вариант 4 — ответы')
-  assert.equal(material.category_path, 'БЖЧ / Лаба 2 / Ответы')
+  assert.equal(material.category_path, '3 семестр / БЖЧ / Лаба 2 / Ответы')
   assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /сохранил её как материал/)
 })
 
@@ -226,7 +226,7 @@ test('if the intent model fails, the bot safely searches by keywords and saves n
   await h.engine.handleUpdate(privateText('Лаба 2 по БЖЧ, вариант 4: ответы у старосты', ADMIN))
   assert.equal(h.ai.calls.route.length, 1)
   assert.equal(count(h, 'materials'), 0, 'при сбое ИИ новая информация не сохраняется автоматически')
-  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /В базе пока нет|Не получилось выполнить поиск|близкого/)
+  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /В 3 семестре пока нет|Не получилось выполнить поиск|близкого/)
 })
 
 test('if the intent model fails while the quota is spent, search still works by keywords', async () => {
@@ -236,6 +236,6 @@ test('if the intent model fails while the quota is spent, search still works by 
   await h.engine.handleUpdate(privateText('Лаба 2 по БЖЧ, вариант 4: ответы у старосты', ADMIN))
   assert.equal(h.ai.calls.route.length, 0, 'маршрутизатор не вызывается без лимита')
   assert.equal(count(h, 'materials'), 0)
-  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /В базе пока нет точного совпадения/)
+  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /В 3 семестре пока нет точного совпадения/)
   assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /ИИ-лимит на сегодня исчерпан/)
 })
