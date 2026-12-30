@@ -228,7 +228,7 @@ export function createAi({ AI, config }) {
       const material = String(input ?? '').slice(0, config.limits.maxClassificationChars)
       const activeSemester = normalizeSemester(options.semester || config.currentSemester || '')
       const systemText = activeSemester
-        ? `${CLASSIFY_PROMPT}\n\nАктивный семестр: «${activeSemester}». В category.semester верни строго «${activeSemester}», даже если в тексте семестр не назван или назван другой. Дисциплина и папки — по смыслу материала.`
+        ? `${CLASSIFY_PROMPT}\n\nАктивный семестр: «${activeSemester}». В category.semester верни строго «${activeSemester}» (исключение — заведомо не-учебный материал, не относящийся ни к одной дисциплине: тогда верни «Прочее», subject оставь пустым, work — короткий раздел), даже если в тексте семестр не назван или назван другой. Дисциплина и папки — по смыслу материала.`
         : CLASSIFY_PROMPT
       const raw = await runAi({
         AI,

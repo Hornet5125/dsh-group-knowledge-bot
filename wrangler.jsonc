@@ -41,6 +41,7 @@
     "GLOBAL_DAILY_LIMIT": "0",
     "RECENT_COUNT": "3",
     "CURRENT_SEMESTER": "3",
+    "SEMESTER_COUNT": "8",
     "FOLDER_PAGE_SIZE": "8"
   }
 }

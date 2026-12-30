@@ -1,5 +1,6 @@
 /** D1 + R2: пользователи, роли, материалы, черновики, лимиты и приватные файлы. */
 import { escapeLike, textSimilarity } from './text.mjs'
+import { OTHER_ROOT } from './folders.mjs'
 
 // Telegram Bot API не даёт удалять сообщения старше 48 часов, поэтому записи старше этого
 // срока для уборки бесполезны и удаляются cron.
@@ -68,9 +69,17 @@ export function createStore({ db, bucket, kv = null }) {
    * или быть ровно «<семестр>». Старые записи без семестра переносит миграция 0008,
    * поэтому подстрочные эвристики здесь не нужны.
    */
-  function semesterFilter(semester, column = 'category_path') {
+  function semesterFilter(semester, column = 'category_path', includeOther = false) {
     const label = String(semester || '').trim()
     if (!label) return { sql: '', params: [] }
+    if (includeOther) {
+      // Рабочая область + общая папка «Прочее»: нужно для проверки дубликатов, чтобы один и тот
+      // же файл или ссылка не сохранялись второй раз в «Прочее» или из «Прочего» в семестр.
+      return {
+        sql: ` AND (${column} = ? OR ${column} LIKE ? OR ${column} = ? OR ${column} LIKE ?)`,
+        params: [label, `${label} / %`, OTHER_ROOT, `${OTHER_ROOT} / %`],
+      }
+    }
     return {
       sql: ` AND (${column} = ? OR ${column} LIKE ?)`,
       params: [label, `${label} / %`],
@@ -329,7 +338,7 @@ export function createStore({ db, bucket, kv = null }) {
   }
 
   async function findExistingMaterialBySha(sha256, options = {}) {
-    const scope = semesterFilter(options.semester, 'm.category_path')
+    const scope = semesterFilter(options.semester, 'm.category_path', true)
     const row = await first(
       `SELECT m.id, m.title FROM material_files f
        JOIN materials m ON m.id = f.material_id
@@ -342,14 +351,16 @@ export function createStore({ db, bucket, kv = null }) {
   async function findMaterialByUrl(url, options = {}) {
     const value = String(url || '').trim()
     if (!value) return null
-    const scope = semesterFilter(options.semester)
+    // По умолчанию — только активный семестр (поиск по ссылке); «Прочее» добавляется
+    // лишь для проверки дубликатов при сохранении (includeOther: true).
+    const scope = semesterFilter(options.semester, 'category_path', Boolean(options.includeOther))
     const row = await first(`SELECT id, title, url FROM materials WHERE url = ?${scope.sql} ORDER BY id LIMIT 1`, value, ...scope.params)
     return row ? { id: Number(row.id), title: row.title, url: row.url } : null
   }
 
   /** Ищем почти дословный повтор среди заметок и ссылок (Jaccard по основам ≥ порога). */
   async function findSimilarTextMaterial(text, threshold = 0.88, options = {}) {
-    const scope = semesterFilter(options.semester)
+    const scope = semesterFilter(options.semester, 'category_path', true)
     const rows = await all(
       `SELECT id, title, description, content, kind FROM materials WHERE kind IN ('note', 'link')${scope.sql} ORDER BY id DESC LIMIT 500`,
       ...scope.params,

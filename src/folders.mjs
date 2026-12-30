@@ -1,13 +1,17 @@
 /**
  * Семестры и папки архива: чистая логика без Cloudflare и D1.
  *
- * Путь материала в дереве — всегда «семестр / дисциплина / папка / подпапка».
- * Семестр хранится первым сегментом category_path; материалы без семестра
- * (старые записи) считаются материалами текущего семестра.
+ * Дерево архива: корень «Архив группы» → семестры («1 семестр» … «8 семестр») и общая
+ * папка «Прочее» вне семестров. Внутри семестра — «дисциплина / папка / подпапка»,
+ * внутри «Прочее» — «раздел / подпапка». Рабочий (активный) семестр — CURRENT_SEMESTER:
+ * новые учебные материалы сохраняются в него; «Прочее» — для не-учебных материалов,
+ * не привязанных ни к одному семестру.
  */
 
 export const FALLBACK_SUBJECT = 'Без дисциплины'
+export const OTHER_ROOT = 'Прочее'
 export const ROOT_KEY = 'root'
+export const ROOT_TITLE = 'Архив группы'
 
 const MAX_SEMESTER_CHARS = 40
 const SEMESTER_SEGMENT_RE = /^\d+\s*сем(?:естр)?\.?$/iu
@@ -38,17 +42,37 @@ export function cleanFolderSegment(value, max = 60) {
     .trim()
 }
 
+/** Общая папка «Прочее» (без учёта регистра и лишних пробелов). */
+export function isOtherRoot(value) {
+  const text = cleanFolderSegment(value)
+  return text.toLocaleLowerCase('ru') === OTHER_ROOT.toLocaleLowerCase('ru')
+}
+
 /**
- * Приводит поля карточки к сохраняемому виду:
- * семестр всегда активный, дисциплина никогда не пустая, пустая папка с подпапкой
- * поднимает подпапку на уровень выше (чтобы не было дыр в пути).
+ * Приводит поля карточки к сохраняемому виду.
+ * Обычный материал: семестр всегда активный, дисциплина никогда не пустая, пустая папка
+ * с подпапкой поднимает подпапку на уровень выше. Материал, который классификатор отнёс
+ * к «Прочее», остаётся в общей папке: semester = «Прочее», subject пустой, раздел — work.
  */
 export function normalizeCategoryForSave(fields = {}, currentSemester) {
   const semester = semesterLabel(currentSemester)
   const rawSubject = cleanFolderSegment(fields?.subject, 60)
-  const subject = rawSubject && !isSemesterSegment(rawSubject) ? rawSubject : FALLBACK_SUBJECT
   let work = cleanFolderSegment(fields?.work, 60)
   let type = cleanFolderSegment(fields?.type, 40)
+
+  if (isOtherRoot(fields?.semester)) {
+    const section = rawSubject && !isSemesterSegment(rawSubject) && !isOtherRoot(rawSubject) ? rawSubject : ''
+    if (!work) work = section
+    if (isSemesterSegment(work)) work = ''
+    if (isSemesterSegment(type)) type = ''
+    if (!work && type) {
+      work = type
+      type = ''
+    }
+    return { semester: OTHER_ROOT, subject: '', work, type }
+  }
+
+  const subject = rawSubject && !isSemesterSegment(rawSubject) && !isOtherRoot(rawSubject) ? rawSubject : FALLBACK_SUBJECT
   if (isSemesterSegment(work)) work = ''
   if (isSemesterSegment(type)) type = ''
   if (!work && type) {
@@ -65,6 +89,24 @@ export function categoryPathFromFields(fields = {}) {
     .join(' / ')
 }
 
+/** Поля категории по сегментам пути — для /describe, когда карточка сохраняется как есть. */
+export function categoryFieldsFromSegments(segments = []) {
+  const list = (Array.isArray(segments) ? segments : []).map(part => cleanFolderSegment(part)).filter(Boolean)
+  if (!list.length) return null
+  if (isOtherRoot(list[0])) {
+    return { semester: OTHER_ROOT, subject: '', work: list[1] || '', type: list.slice(2).join(' / ') }
+  }
+  if (isSemesterSegment(list[0])) {
+    return {
+      semester: semesterLabel(list[0]),
+      subject: list[1] || FALLBACK_SUBJECT,
+      work: list[2] || '',
+      type: list.slice(3).join(' / '),
+    }
+  }
+  return null
+}
+
 /** Безопасный путь-заглушка для материала, который ещё не классифицирован. */
 export function fallbackCategory(currentSemester) {
   const semester = semesterLabel(currentSemester)
@@ -72,8 +114,9 @@ export function fallbackCategory(currentSemester) {
 }
 
 /**
- * Нормализованный путь материала в дереве: массив сегментов, начиная с семестра.
- * Старые пути без семестра получают активный семестр, «Без категории» — папку «Без дисциплины».
+ * Нормализованный путь материала в дереве: массив сегментов.
+ * «Прочее / ...» — общая папка вне семестров; остальные пути начинаются с семестра.
+ * Старые пути без семестра получают активный семестр, «Без категории» — «Без дисциплины».
  */
 export function folderSegments(categoryPath, currentSemester) {
   const current = semesterLabel(currentSemester)
@@ -81,6 +124,7 @@ export function folderSegments(categoryPath, currentSemester) {
     .split('/')
     .map(part => cleanFolderSegment(part))
     .filter(part => part && part !== 'Без категории')
+  if (raw.length && isOtherRoot(raw[0])) return [OTHER_ROOT, ...raw.slice(1)]
   let segments
   if (raw.length && isSemesterSegment(raw[0])) {
     segments = [semesterLabel(raw[0]), ...raw.slice(1)]
@@ -94,8 +138,8 @@ export function folderSegments(categoryPath, currentSemester) {
 
 /**
  * Относится ли материал к активному семестру. Правило то же, что и в SQL-фильтре:
- * путь обязан начинаться с явного сегмента семестра; старые пути без семестра
- * переносит миграция 0008, поэтому без семестра материал не считается текущим.
+ * путь обязан начинаться с явного сегмента семестра; «Прочее» и старые пути без семестра
+ * сюда не относятся.
  */
 export function inCurrentSemester(categoryPath, currentSemester) {
   const current = semesterLabel(currentSemester)
@@ -105,6 +149,20 @@ export function inCurrentSemester(categoryPath, currentSemester) {
     .filter(part => part && part !== 'Без категории')
   if (raw.length && isSemesterSegment(raw[0])) return semesterLabel(raw[0]) === current
   return false
+}
+
+/** Материал лежит в общей папке «Прочее». */
+export function inOtherFolder(categoryPath) {
+  const raw = String(categoryPath ?? '')
+    .split('/')
+    .map(part => cleanFolderSegment(part))
+    .filter(part => part && part !== 'Без категории')
+  return raw.length > 0 && isOtherRoot(raw[0])
+}
+
+/** Рабочая область для чтения и /describe: активный семестр или общая папка «Прочее». */
+export function inActiveScope(categoryPath, currentSemester) {
+  return inCurrentSemester(categoryPath, currentSemester) || inOtherFolder(categoryPath)
 }
 
 export function materialFolderPath(material, currentSemester) {
@@ -129,10 +187,10 @@ export function folderKey(segments) {
 
 function makeNode(segments, parent) {
   return {
-    key: segments.length <= 1 ? ROOT_KEY : folderKey(segments),
-    name: segments[segments.length - 1],
+    key: parent ? folderKey(segments) : ROOT_KEY,
+    name: segments.length ? segments[segments.length - 1] : ROOT_TITLE,
     segments,
-    path: segments.join(' / '),
+    path: segments.length ? segments.join(' / ') : ROOT_TITLE,
     parent,
     parentKey: parent ? parent.key : null,
     children: [],
@@ -141,16 +199,38 @@ function makeNode(segments, parent) {
   }
 }
 
-/** Дерево папок активного семестра: узлы отсортированы по имени, материалы — по номеру. */
-export function buildFolderTree(materials = [], currentSemester) {
+function rootRank(segment, current) {
+  if (segment && segment === current) return 0
+  if (isSemesterSegment(segment)) return 1
+  if (isOtherRoot(segment)) return 2
+  return 3
+}
+
+/** Порядок в корне: текущий семестр, остальные семестры по номеру, «Прочее», затем прочее. */
+function compareNodes(a, b, current) {
+  const aRoot = a.segments[0] || ''
+  const bRoot = b.segments[0] || ''
+  const rankDiff = rootRank(aRoot, current) - rootRank(bRoot, current)
+  if (rankDiff) return rankDiff
+  if (isSemesterSegment(aRoot) && isSemesterSegment(bRoot)) {
+    const aNumber = Number(/^(\d+)/u.exec(aRoot)?.[1] ?? Number.MAX_SAFE_INTEGER)
+    const bNumber = Number(/^(\d+)/u.exec(bRoot)?.[1] ?? Number.MAX_SAFE_INTEGER)
+    if (aNumber !== bNumber) return aNumber - bNumber
+  }
+  return a.name.localeCompare(b.name, 'ru') || a.key.localeCompare(b.key)
+}
+
+/**
+ * Дерево всего архива. В корне всегда есть семестры 1…totalSemesters и общая папка
+ * «Прочее» (даже пустые). Материалы любого семестра попадают в свои папки; материалы
+ * «Прочее» — в общую папку; старые пути без семестра — в активный семестр.
+ */
+export function buildFolderTree(materials = [], currentSemester, { totalSemesters = 8 } = {}) {
   const current = semesterLabel(currentSemester)
-  const root = makeNode([current || 'Семестр'], null)
-  root.key = ROOT_KEY
-  for (const material of Array.isArray(materials) ? materials : []) {
-    const segments = folderSegments(material?.category_path ?? material?.categoryPath, current)
-    if (segments[0] !== (current || 'Семестр')) continue
+  const root = makeNode([], null)
+  const ensure = segments => {
     let node = root
-    for (let depth = 1; depth < segments.length; depth++) {
+    for (let depth = 0; depth < segments.length; depth++) {
       let child = node.children.find(item => item.name === segments[depth])
       if (!child) {
         child = makeNode(segments.slice(0, depth + 1), node)
@@ -158,10 +238,18 @@ export function buildFolderTree(materials = [], currentSemester) {
       }
       node = child
     }
-    node.materials.push(material)
+    return node
+  }
+  const count = Math.max(0, Math.min(30, Math.trunc(Number(totalSemesters) || 0)))
+  for (let number = 1; number <= count; number++) ensure([semesterLabel(number)])
+  ensure([OTHER_ROOT])
+  if (current) ensure([current])
+  for (const material of Array.isArray(materials) ? materials : []) {
+    const segments = folderSegments(material?.category_path ?? material?.categoryPath, current)
+    ensure(segments).materials.push(material)
   }
   const finalize = node => {
-    node.children.sort((a, b) => a.name.localeCompare(b.name, 'ru') || a.key.localeCompare(b.key))
+    node.children.sort((a, b) => compareNodes(a, b, current))
     node.materials.sort((a, b) => Number(a.id) - Number(b.id))
     node.total = node.materials.length + node.children.reduce((sum, child) => sum + finalize(child), 0)
     return node.total
@@ -189,6 +277,7 @@ export function folderView(node, { page = 0, pageSize = 8 } = {}) {
       name: child.name,
       total: child.total,
       folderCount: child.children.length,
+      rootName: child.segments.length === 1 ? child.segments[0] : '',
     })),
     ...node.materials.map(material => ({
       type: 'material',

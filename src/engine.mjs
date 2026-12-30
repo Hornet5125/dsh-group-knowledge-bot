@@ -16,8 +16,8 @@ import {
 } from './catalog.mjs'
 import { buildZip } from './zip.mjs'
 import {
-  FALLBACK_SUBJECT, ROOT_KEY, buildFolderTree, categoryPathFromFields, fallbackCategory, findFolder, folderSegments,
-  folderView, inCurrentSemester, materialFolderPath, normalizeCategoryForSave,
+  OTHER_ROOT, ROOT_KEY, buildFolderTree, categoryFieldsFromSegments, categoryPathFromFields, fallbackCategory,
+  findFolder, folderSegments, folderView, inActiveScope, inCurrentSemester, materialFolderPath, normalizeCategoryForSave,
 } from './folders.mjs'
 
 const SEND_WORDS = new Set([
@@ -1227,14 +1227,9 @@ export function createEngine({
       categoryPath = category.path
     } else if (preserveCard) {
       // Описание дополнили без пересборки карточки: путь сохраняем, но приводим к виду
-      // «семестр / дисциплина / ...» (старые записи без семестра получают активный).
+      // «семестр / дисциплина / ...» или «Прочее / раздел» (старые записи без семестра получают активный).
       const segments = folderSegments(material.category_path, activeSemester)
-      const fields = {
-        semester: segments[0],
-        subject: segments[1] || FALLBACK_SUBJECT,
-        work: segments[2] || '',
-        type: segments.slice(3).join(' / '),
-      }
+      const fields = categoryFieldsFromSegments(segments) || fallbackCategory(activeSemester)
       const category = await store.upsertCategory(fields, nowMs())
       categoryId = category.id
       categoryPath = category.path
@@ -1529,7 +1524,7 @@ export function createEngine({
     const rawUrl = extractFirstUrl(text)
     const url = rawUrl ? canonicalLinkUrl(rawUrl) : ''
     if (url) {
-      const byUrl = await store.findMaterialByUrl(url, { semester: activeSemester })
+      const byUrl = await store.findMaterialByUrl(url, { semester: activeSemester, includeOther: true })
       if (byUrl) {
         await sendMessage(chatId, T.duplicateUrl(byUrl.id))
         return
@@ -2258,7 +2253,8 @@ export function createEngine({
     }
     let material
     try { material = await store.getMaterial(id) } catch { material = null }
-    if (!material || !inCurrentSemester(material.category_path, activeSemester)) {
+    // /get — прямой доступ по номеру: материал можно открыть из любого семестра или «Прочего».
+    if (!material) {
       await sendMessage(chatId, T.notFound(id))
       return
     }
@@ -2366,7 +2362,10 @@ export function createEngine({
     const rows = []
     for (const entry of view.entries) {
       if (entry.type === 'folder') {
-        rows.push([{ text: `📁 ${truncateText(entry.name, 40)} (${entry.total})`, callback_data: `fold:open:${entry.key}:0` }])
+        const isRootEntry = Boolean(entry.rootName)
+        const icon = entry.rootName === OTHER_ROOT ? '📦' : (isRootEntry ? '📚' : '📁')
+        const suffix = entry.rootName === activeSemester ? ' · текущий' : ''
+        rows.push([{ text: `${icon} ${truncateText(entry.name, 40)}${suffix} (${entry.total})`, callback_data: `fold:open:${entry.key}:0` }])
       } else {
         rows.push([{ text: `📄 #${entry.id} ${truncateText(entry.title, 40)}`, callback_data: `fold:m:${entry.id}` }])
       }
@@ -2383,7 +2382,7 @@ export function createEngine({
   }
 
   function folderMessage(node, view) {
-    const lines = [T.folderTitle(node.path)]
+    const lines = [node.key === ROOT_KEY ? T.folderRootTitle(activeSemester) : T.folderTitle(node.path)]
     if (!view.total) {
       lines.push('', T.folderEmpty)
       return lines.join('\n')
@@ -2395,22 +2394,20 @@ export function createEngine({
   }
 
   /**
-   * Показать папку активного семестра. Сначала подпапки, затем материалы, лежащие прямо
-   * в ней. Переход по кнопке редактирует сообщение на месте; команда /files присылает новое.
+   * Показать папку архива. Корень — список всех семестров (текущий первым) и «Прочее»;
+   * внутри — подпапки, затем материалы. Переход по кнопке редактирует сообщение на месте;
+   * команда /files присылает новое.
    */
   async function showFolder(chatId, { key = ROOT_KEY, page = 0, messageId = null } = {}) {
     let materials
     try {
-      materials = await store.listAllMaterials({ semester: activeSemester })
+      // /files показывает весь архив: все семестры и общую папку «Прочее».
+      materials = await store.listAllMaterials()
     } catch {
       await sendMessage(chatId, T.filesFailed)
       return
     }
-    const root = buildFolderTree(materials, activeSemester)
-    if (!root.total) {
-      await sendMessage(chatId, T.folderRootEmpty(activeSemester), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
-      return
-    }
+    const root = buildFolderTree(materials, activeSemester, { totalSemesters: config.semesterCount || 8 })
     const node = findFolder(root, key)
     if (!node) {
       await sendMessage(chatId, T.folderNotFound, {
@@ -2424,7 +2421,10 @@ export function createEngine({
       })
       return
     }
-    const view = folderView(node, { page, pageSize: L.folderPageSize || 8 })
+    // Корень всегда помещается на одну страницу: все семестры и «Прочее» под рукой.
+    const basePageSize = L.folderPageSize || 8
+    const pageSize = node.key === ROOT_KEY ? Math.max(basePageSize, node.children.length || 1) : basePageSize
+    const view = folderView(node, { page, pageSize })
     const text = folderMessage(node, view)
     const options = { parse_mode: 'HTML', reply_markup: folderKeyboard(node, view) }
     if (messageId) {
@@ -2549,7 +2549,7 @@ export function createEngine({
       return
     }
     const material = await store.getMaterial(id)
-    if (!material || !inCurrentSemester(material.category_path, activeSemester)) {
+    if (!material || !inActiveScope(material.category_path, activeSemester)) {
       await sendMessage(chatId, T.notFound(id))
       return
     }
@@ -3082,7 +3082,7 @@ export function createEngine({
         const id = Number(materialMatch[1])
         let material = null
         try { material = await store.getMaterial(id) } catch { material = null }
-        if (!material || !inCurrentSemester(material.category_path, activeSemester)) {
+        if (!material) {
           await sendMessage(chatId, T.folderMaterialGone)
           return
         }
