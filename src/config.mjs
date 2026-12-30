@@ -1,5 +1,6 @@
 /** Настройки, системная инструкция и тексты. Всё конфигурируемое — из env воркера. */
-import { escapeHtml } from './text.mjs'
+import { escapeHtml, sanitizeTelegramHtml } from './text.mjs'
+import { BOT_SETTINGS, BOT_SETTING_KEYS, DEFAULT_BOT_TITLE } from './settings.mjs'
 
 /** Модели проверены на бесплатном Workers AI; при отказе пробуем следующую. */
 export const DEFAULT_AI_MODELS = [
@@ -126,6 +127,11 @@ export function parseConfig(env = {}) {
       // Входящие «Написать нам» старше этого срока удаляются из D1; по умолчанию 10 дней.
       contactRetentionDays: positiveInt(env.CONTACT_RETENTION_DAYS, 10, 1),
       contactRetentionMs: positiveInt(env.CONTACT_RETENTION_DAYS, 10, 1) * 24 * 60 * 60 * 1000,
+      // Анонимные поздравления: лимит на отправителя в день, длина текста и время ожидания.
+      newyearMaxChars: positiveInt(env.NEWYEAR_MAX_CHARS, 1000, 50),
+      newyearDailyLimit: positiveInt(env.NEWYEAR_DAILY_LIMIT, 10, 1),
+      newyearTtlMs: Math.max(1, positiveInt(env.NEWYEAR_TTL_MINUTES, 30, 1)) * 60 * 1000,
+      newyearRecipientsLimit: 30,
       maxEventsPerMaterial: 5,
       // ZIP собирается в памяти воркера и уходит в Telegram одним документом (лимит бота — 50 МБ).
       exportMaxBytes: Math.min(45, positiveInt(env.EXPORT_MAX_MB, 40, 1)) * 1024 * 1024,
@@ -158,12 +164,11 @@ const BASE_COMMANDS = [
   '<code>/dates</code> — зачёты, экзамены и дедлайны из архива',
   '<code>/files</code> — листинг всех файлов: теги, назначение, даты',
   '<code>/export</code> — скачать всю базу одним ZIP-архивом',
+  '<code>/newyear</code> — анонимно поздравить с Новым годом',
   '<code>/notify on</code> — включить уведомления о новинках',
   '<code>/notify off</code> — выключить уведомления',
-  '<code>/contact</code> — написать нам (вопрос, просьба, доступ)',
   '<code>/inbox</code> — сообщения от людей вне белого списка',
   '<code>/message 12</code> — прочитать сообщение из входящих',
-  '<code>/reply 12 текст</code> — ответить на сообщение',
   '<code>/help</code> — эта справка',
   '<code>/start</code> — приветствие и меню',
 ]
@@ -175,6 +180,8 @@ const ADMIN_COMMANDS = [
   '<code>/deny &lt;id|@username&gt;</code> — закрыть доступ',
   '<code>/users</code> — список пользователей',
   '<code>/delete &lt;id&gt;</code> — удалить материал из базы, R2 и векторного индекса',
+  '<code>/reply 12 текст</code> — ответить на входящее от человека вне белого списка',
+  '<code>/settings</code> — настроить название, приветствие и тексты бота',
 ]
 
 const AUTHOR_HELP = [
@@ -190,7 +197,7 @@ const AUTHOR_HELP = [
   '• Если материал остался без полки, дополни описание: <code>/describe 12 новый текст</code>. Я пересоберу карточку.',
 ]
 
-export function texts(config) {
+export function texts(config, custom = {}) {
   const recent = config.limits.recentCount
   const maxFiles = config.limits.maxFilesPerMaterial
   const maxMb = Math.round(config.limits.maxFileBytes / (1024 * 1024))
@@ -200,11 +207,36 @@ export function texts(config) {
   const contactLimit = config.limits.contactDailyLimit
   const contactRetentionDays = config.limits.contactRetentionDays
   const perUser = config.limits.perUserPerDay
+  const newyearMax = config.limits.newyearMaxChars
+  const newyearLimit = config.limits.newyearDailyLimit
+
+  // Пользовательские настройки приходят из D1 (bot_settings). Даже если их записали
+  // в обход /settings, при отрисовке HTML ещё раз проходит белый список тегов.
+  const customTexts = {}
+  for (const key of BOT_SETTING_KEYS) {
+    const value = custom?.[key]
+    if (typeof value === 'string' && value.trim()) customTexts[key] = value
+  }
+  const archiveTitle = String(customTexts.title || DEFAULT_BOT_TITLE).trim()
+  const customWelcome = customTexts.welcome ? sanitizeTelegramHtml(customTexts.welcome) : ''
+  const customAccessDenied = customTexts.access_denied ? sanitizeTelegramHtml(customTexts.access_denied) : ''
+  const customContactPrompt = customTexts.contact_prompt ? sanitizeTelegramHtml(customTexts.contact_prompt) : ''
+  const customNewyearIntro = customTexts.newyear_intro ? sanitizeTelegramHtml(customTexts.newyear_intro) : ''
+
+  /** Подставить значения в пользовательский текст; значения всегда экранируются. */
+  function fillCustom(template, vars = {}) {
+    let result = template
+    for (const [key, value] of Object.entries(vars)) {
+      result = result.replaceAll(`{${key}}`, () => escapeHtml(String(value ?? '')))
+    }
+    return result
+  }
 
   return {
-    welcome(role = 'reader') {
+    welcome(role = 'reader', { name = '' } = {}) {
+      if (customWelcome) return fillCustom(customWelcome, { title: archiveTitle, name })
       const lines = [
-        '🏠 <b>Архив группы</b>',
+        `🏠 <b>${escapeHtml(archiveTitle)}</b>`,
         '<i>Общая база знаний нашей группы — под рукой.</i>',
         '',
         'Просто напиши вопрос словами, без команд:',
@@ -214,7 +246,8 @@ export function texts(config) {
         'Я сам пойму, что нужно: найду материал в архиве, сохраню новое или отвечу как ИИ-помощник.',
         '',
         '📌 <b>Разделы — на кнопках ниже.</b>',
-        'Команды: /recent · /dates · /files · /export · /contact · /help.',
+        '🎄 Анонимные поздравления с Новым годом — /newyear: выбери человека, а он не узнает, кто его поздравил.',
+        'Команды: /recent · /dates · /files · /export · /help.',
       ]
       if (role === 'author' || role === 'admin') {
         lines.push('', '✍️ <b>Ты автор:</b> пришли фото или документ — с подписью материал сохранится сразу; без подписи попрошу описать одним сообщением. Текст, ссылку, дату или время зачёта тоже можно прислать обычным сообщением.')
@@ -222,7 +255,7 @@ export function texts(config) {
         lines.push('', '📖 Материалы добавляют авторы. Хочешь помогать с архивом — попроси администратора открыть доступ.')
       }
       if (role === 'admin') {
-        lines.push('👑 <b>Ты администратор:</b> /grant, /revoke, /allow, /deny, /users, /delete — подробности в /help.')
+        lines.push('👑 <b>Ты администратор:</b> /grant, /revoke, /allow, /deny, /users, /delete, /reply, /settings — подробности в /help.')
       }
       return lines.join('\n')
     },
@@ -230,7 +263,7 @@ export function texts(config) {
     help({ role = 'reader', group = false } = {}) {
       if (group) {
         return [
-          '📚 <b>Архив группы</b>',
+          `📚 <b>${escapeHtml(archiveTitle)}</b>`,
           '',
           'В группе я отвечаю только на команды:',
           '<code>/pull запрос</code> — найти и прислать материал, например: <code>/pull 4 лаба по БЖЧ</code>',
@@ -242,7 +275,7 @@ export function texts(config) {
         ].join('\n')
       }
       const lines = [
-        '❓ <b>Архив группы — помощь</b>',
+        `❓ <b>${escapeHtml(archiveTitle)} — помощь</b>`,
         '',
         '<b>🔎 Поиск по архиву</b>',
         'Напиши запрос словами: «скинь условие 4 лабы по БЖЧ», «что было про диффузию», «найди конспект по матану за 3 сем», «когда зачёт по истории». Ищу по смыслу и по словам — точные формулировки не обязательны.',
@@ -253,11 +286,15 @@ export function texts(config) {
         '<b>📚 Команды</b>',
         ...BASE_COMMANDS,
         '',
-        '<b>✉️ Написать нам</b>',
-        'Команда /contact (и кнопка «Написать нам» в меню) работает у всех, даже у тех, кто вне белого списка: человек присылает сообщение — текст, фото или документ, — и его получает каждый, кто есть в белом списке бота. Ответ приходит автору сюда же, в личку.',
+        '<b>✉️ «Написать нам» — только для чужаков</b>',
+        'Кому доступ к архиву не открыт, тот видит картинку с кнопкой «Написать нам» и может отправить /contact: текст, фото или документ. Сообщение получают все, кто в белом списке бота. У своих этой кнопки нет: /contact им отвечает, что сервис только для людей вне белого списка.',
         '',
-        'Входящие сообщения от людей вне белого списка доступны всем из белого списка: /inbox — последние сообщения, /message 12 — прочитать одно, /reply 12 текст — ответить автору. Уведомления о входящих приходят в личку сразу.',
-        `Сообщения через «Написать нам» хранятся в боте ${contactRetentionDays} дней, затем автоматически удаляются вместе с ответами на них.`,
+        '<b>📥 Входящие</b>',
+        'Свои только читают входящие от чужаков: /inbox — последние сообщения, /message 12 — прочитать одно и посмотреть вложение. Отвечает автору только администратор — командой /reply 12 текст. Уведомления о входящих приходят в личку сразу.',
+        `Входящие и ответы на них хранятся в боте ${contactRetentionDays} дней, затем автоматически удаляются.`,
+        '',
+        '<b>🎄 Анонимные поздравления</b>',
+        `Команда /newyear или кнопка «Поздравить» в меню: выбери человека из белого списка и пришли текст поздравления. Получатель увидит поздравление и своё имя, но не узнает, от кого оно. Поздравлять могут все, у кого есть доступ к архиву; до ${newyearLimit} поздравлений в день, текст — до ${newyearMax} символов.`,
         '',
         '<b>🔔 Уведомления</b>',
         'Приходят только в личку и только если ты сам включил /notify on. Одно сообщение на новый материал.',
@@ -276,6 +313,7 @@ export function texts(config) {
           '<b>🛠 Администрирование (только в личке)</b>',
           ...ADMIN_COMMANDS,
           '',
+          'Ответы на входящие и настройки оформления — только у администратора.',
           'В режиме белого списка (без GROUP_CHAT_ID) доступ читателя открывает /allow или /grant. В режиме группы читатели проверяются через getChatMember, а /grant и /allow открывают доступ авторам и доверенным людям.',
         )
       }
@@ -285,11 +323,12 @@ export function texts(config) {
 
     accessDenied(userId) {
       const id = escapeHtml(userId)
+      if (customAccessDenied) return fillCustom(customAccessDenied, { id, title: archiveTitle })
       if (config.groupChatId) {
         return [
           '<b>🔒 Доступ к архиву открыт только участникам нашей учебной группы.</b>',
           '',
-          'Но написать нам можно и без доступа: нажми «Написать нам» под картинкой или отправь /contact — и пришли сообщение (текст, фото или документ). Его увидят все, кто в белом списке бота. Если кто-то из нас ответит, ответ придёт сюда.',
+          'Но написать нам можно и без доступа: нажми «Написать нам» под картинкой или отправь /contact — и пришли сообщение (текст, фото или документ). Его увидят все, кто в белом списке бота. Если администратор решит ответить, ответ придёт сюда.',
           '',
           `Если ты уже в группе, попробуй /start ещё раз чуть позже. Твой Telegram ID: <code>${id}</code>.`,
         ].join('\n')
@@ -297,7 +336,7 @@ export function texts(config) {
       return [
         '<b>🔒 Доступ к архиву пока не открыт</b>',
         '',
-        'Но ты можешь написать нам: нажми «Написать нам» под картинкой или отправь /contact — и пришли сообщение (текст, фото или документ). Его увидят все, кто в белом списке бота; ответ, если кто-то из нас решит ответить, придёт сюда.',
+        'Но ты можешь написать нам: нажми «Написать нам» под картинкой или отправь /contact — и пришли сообщение (текст, фото или документ). Его увидят все, кто в белом списке бота; ответ администратора, если он решит ответить, придёт сюда.',
         '',
         `Если просишь доступ, укажи свой Telegram ID: <code>${id}</code>.`,
       ].join('\n')
@@ -305,6 +344,7 @@ export function texts(config) {
 
     // ---------- «Написать нам»: люди вне белого списка → все из белого списка ----------
     contactPrompt({ denied = false } = {}) {
+      if (customContactPrompt) return fillCustom(customContactPrompt, { days: String(contactRetentionDays) })
       const lines = [
         '✉️ <b>Написать нам</b>',
         '',
@@ -317,13 +357,13 @@ export function texts(config) {
         '',
         `Сообщение хранится в боте ${contactRetentionDays} дней, затем удаляется автоматически.`,
         '',
-        'Ответ, если кто-то из нас решит ответить, придёт сюда. /cancel — передумать.',
+        'Ответ администратора, если он решит ответить, придёт сюда. /cancel — передумать.',
       )
       return lines.join('\n')
     },
     contactForwarded: (id, delivered = true) => (delivered
-      ? `✅ <b>Сообщение №${id} передано всем в белом списке.</b> Ответ, если кто-то из нас решит ответить, придёт сюда.\n\nНаписать ещё: /contact.`
-      : `✅ <b>Сообщение №${id} сохранено</b> — его увидят в /inbox. Ответ, если кто-то из нас решит ответить, придёт сюда.\n\nНаписать ещё: /contact.`),
+      ? `✅ <b>Сообщение №${id} передано всем в белом списке.</b> Ответ администратора, если он решит ответить, придёт сюда.\n\nНаписать ещё: /contact.`
+      : `✅ <b>Сообщение №${id} сохранено</b> — его увидят в /inbox. Ответ администратора, если он решит ответить, придёт сюда.\n\nНаписать ещё: /contact.`),
     contactLimit: limit => `На сегодня лимит сообщений нам исчерпан (${limit}). Попробуй завтра.`,
     contactCancelled: '↩️ Хорошо, отменил сообщение нам. Ничего не передал.',
     contactNeedContent: 'Пришли текст, фото или документ для нас. /cancel — передумать.',
@@ -331,7 +371,9 @@ export function texts(config) {
     contactSaveFailed: 'Не получилось сохранить сообщение. Попробуй ещё раз чуть позже.',
     contactInboxEmpty: '📭 Сообщений через «Написать нам» пока нет.',
     contactInboxTitle: count => `📥 Сообщения через «Написать нам» (последние ${count}):`,
-    contactInboxHint: `Прочитать: /message <номер>. Ответить: /reply <номер> <текст>. Сообщения старше ${contactRetentionDays} дней удаляются автоматически.`,
+    contactInboxHint: canReply => (canReply
+      ? `Прочитать: /message <номер>. Ответить: /reply <номер> <текст>. Сообщения старше ${contactRetentionDays} дней удаляются автоматически.`
+      : `Прочитать: /message <номер>. Отвечает на входящие администратор. Сообщения старше ${contactRetentionDays} дней удаляются автоматически.`),
     contactNotFound: id => `Сообщение №${id} не найдено. Посмотри номера в /inbox.`,
     contactMessageHint: 'Напиши номер сообщения: /message 12',
     contactReplyHint: 'Напиши так: /reply 12 текст ответа.',
@@ -339,7 +381,69 @@ export function texts(config) {
     contactReplyToSender: (id, text) => `💬 <b>Ответ на ваше сообщение #${id}</b>\n\n${escapeHtml(text)}`,
     contactReplySent: (id, who) => `✅ Ответ на сообщение #${id} отправлен автору (${escapeHtml(who)}).`,
     contactReplyFailed: (id, who) => `Не получилось отправить ответ на сообщение #${id} пользователю ${escapeHtml(who)}: возможно, он заблокировал бота или удалил чат.`,
+    contactWhitelistOnly: '✉️ «Написать нам» — сервис только для тех, кто вне белого списка. Ты уже в белом списке: просто напиши вопрос боту или выбери раздел в меню. Входящие от чужаков можно читать: /inbox.',
+    replyAdminOnly: 'Отвечать на входящие может только администратор. Ты можешь их читать: /inbox и /message.',
+    contactReplyAdminOnly: 'Ответить на сообщение может администратор.',
     whitelistOnly: 'Входящие сообщения доступны только тем, кто в белом списке бота. Если хочешь их получать — попроси администратора открыть доступ.',
+
+    // ---------- анонимные поздравления с Новым годом ----------
+    newyearPick: ({ limit }) => [
+      '🎄 <b>Анонимные поздравления с Новым годом</b>',
+      '',
+      'Выбери, кого поздравить. В списке — те, кто уже писал боту и имеет доступ к архиву.',
+      'Получатель увидит поздравление и своё имя, но не узнает, от кого оно: отправителя я ему не покажу.',
+      '',
+      `Сегодня можно отправить до ${limit} поздравлений.`,
+    ].join('\n'),
+    newyearNoRecipients: '🎄 Пока некого поздравить: в белом списке бота нет других людей. Как только кто-то из группы напишет боту и получит доступ, он появится здесь.',
+    newyearPrompt: ({ recipient, max, minutes }) => [
+      `🎄 <b>Кому: ${escapeHtml(recipient)}</b>`,
+      '',
+      `Напиши текст поздравления следующим сообщением — до ${max} символов. Получатель увидит его без твоего имени: кто отправитель, он не узнает.`,
+      '',
+      `/cancel — передумать. Черновик действует ${minutes} мин.`,
+    ].join('\n'),
+    newyearNeedText: 'Напиши поздравление обычным текстом одним сообщением. /cancel — передумать.',
+    newyearTooLong: max => `Поздравление слишком длинное — максимум ${max} символов. Сократи и пришли ещё раз.`,
+    newyearLimit: limit => `На сегодня лимит поздравлений исчерпан (${limit}). Попробуй завтра.`,
+    newyearRecipientGone: 'Этот человек больше не в списке для поздравлений. Выбери другого: /newyear.',
+    newyearSaveFailed: 'Не получилось сохранить поздравление. Попробуй ещё раз чуть позже.',
+    newyearCancelled: '↩️ Отменил поздравление. Никому ничего не отправлено.',
+    newyearSent: recipient => `✅ <b>Поздравление отправлено!</b>\n\nПолучатель: ${escapeHtml(recipient)}. Он не узнает, что это от тебя.`,
+    newyearDeliveryFailed: recipient => `Не получилось доставить поздравление пользователю ${escapeHtml(recipient)}: возможно, он заблокировал бота или не начинал с ним диалог. Попробуй выбрать другого.`,
+    newyearGreeting({ name = '', text = '' } = {}) {
+      const safeName = String(name || '').trim()
+      const intro = customNewyearIntro
+        ? fillCustom(customNewyearIntro, { name: safeName, title: archiveTitle })
+        : [
+            '🎄 <b>Анонимное поздравление с Новым годом!</b>',
+            '',
+            safeName ? `${escapeHtml(safeName)}, кто-то из наших поздравляет тебя:` : 'Кто-то из наших поздравляет тебя:',
+          ].join('\n')
+      return `${intro}\n\n<blockquote>${escapeHtml(text)}</blockquote>`
+    },
+
+    // ---------- настройки оформления (/settings) ----------
+    settingsTitle: '⚙️ <b>Настройки оформления</b>',
+    settingsUsage: [
+      'Менять настройки может администратор. Команды:',
+      '<code>/settings set welcome текст</code> — изменить значение',
+      '<code>/settings reset welcome</code> — вернуть по умолчанию',
+      '<code>/settings reset all</code> — сбросить все настройки',
+      '',
+      'Ключи:',
+      ...BOT_SETTING_KEYS.map(key => `<code>${key}</code> — ${escapeHtml(BOT_SETTINGS[key].label)}, до ${BOT_SETTINGS[key].max} символов`),
+      '',
+      'HTML-тексты: можно <code>&lt;b&gt;</code>, <code>&lt;i&gt;</code>, <code>&lt;u&gt;</code>, <code>&lt;s&gt;</code>, <code>&lt;code&gt;</code>, <code>&lt;pre&gt;</code>, <code>&lt;blockquote&gt;</code>, <code>&lt;a href="https://…"&gt;</code>. Неизвестные теги экранируются.',
+      'Подстановки: <code>{name}</code> — имя (welcome, newyear_intro), <code>{title}</code> — название (welcome, access_denied), <code>{id}</code> — Telegram ID (access_denied), <code>{days}</code> — срок хранения входящих (contact_prompt).',
+    ].join('\n'),
+    settingsUnknownKey: key => `Неизвестный ключ «${escapeHtml(key)}». Доступные: ${BOT_SETTING_KEYS.map(k => `<code>${k}</code>`).join(', ')}.`,
+    settingsEmpty: key => `Пустое значение для <code>${escapeHtml(key)}</code>. Напиши текст после ключа: <code>/settings set ${escapeHtml(key)} значение</code>. Вернуть стандартный текст: <code>/settings reset ${escapeHtml(key)}</code>.`,
+    settingsTooLong: (key, max) => `Слишком длинно: для <code>${escapeHtml(key)}</code> максимум ${Number(max)} символов.`,
+    settingsSaveFailed: 'Не получилось сохранить настройку. Попробуй ещё раз чуть позже.',
+    settingsSaved: key => `✅ Настройка <code>${escapeHtml(key)}</code> сохранена.`,
+    settingsReset: key => `↩️ Настройка <code>${escapeHtml(key)}</code> сброшена к значению по умолчанию.`,
+    settingsResetAll: '↩️ Все настройки сброшены к значениям по умолчанию.',
 
     authorOnly: 'Добавлять материалы могут только авторы. Попроси администратора выдать роль командой /grant (в личке бота).',
     adminOnly: 'Эта команда только для администратора архива.',

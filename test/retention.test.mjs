@@ -58,6 +58,9 @@ test('cleanupExpiredData deletes contact messages at 10 days, expired sessions a
 
   await h.store.setContactSession('1001', now - 1)
   await h.store.setContactSession('1002', now + 60_000)
+  // Просроченная и активная сессии поздравлений: cron/уборка снимает только просроченную.
+  await h.store.setNewyearSession('1001', '2001', now - 1)
+  await h.store.setNewyearSession('1002', '2001', now + 60_000)
 
   const insertChat = h.sqlite.prepare('INSERT INTO ai_chat_messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?)')
   for (let index = 0; index < 13; index++) insertChat.run('old-chat', index % 2 ? 'assistant' : 'user', `a${index}`, now + index)
@@ -73,6 +76,7 @@ test('cleanupExpiredData deletes contact messages at 10 days, expired sessions a
   assert.deepEqual(result, {
     contactMessagesDeleted: 2,
     contactSessionsDeleted: 1,
+    newyearSessionsDeleted: 1,
     chatMessagesDeleted: 3,
     botMessagesDeleted: 0,
   })
@@ -81,6 +85,8 @@ test('cleanupExpiredData deletes contact messages at 10 days, expired sessions a
   assert.equal((await h.store.getContactMessage(freshId)).content, 'свежее обращение')
   assert.equal(await h.store.getContactSession('1001'), null)
   assert.ok(await h.store.getContactSession('1002'), 'активная сессия остаётся')
+  assert.equal(await h.store.getNewyearSession('1001'), null, 'просроченная сессия поздравления удалена')
+  assert.ok(await h.store.getNewyearSession('1002'), 'активная сессия поздравления остаётся')
 
   const trimmed = await h.store.getChatHistory('old-chat', 10)
   assert.equal(trimmed.length, 10)
@@ -118,6 +124,7 @@ test('scheduled cron handler deletes old contact messages and trims chat history
   assert.deepEqual(logs[0][1], {
     contactMessagesDeleted: 1,
     contactSessionsDeleted: 0,
+    newyearSessionsDeleted: 0,
     chatMessagesDeleted: 2,
     botMessagesDeleted: 0,
   })

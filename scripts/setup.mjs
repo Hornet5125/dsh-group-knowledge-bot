@@ -57,21 +57,39 @@ async function call(method, params = {}) {
 
 const me = await call('getMe')
 
-await call('setMyCommands', {
-  commands: [
-    { command: 'start', description: '🏠 Приветствие и меню' },
-    { command: 'menu', description: '🧭 Открыть меню разделов' },
-    { command: 'help', description: '❓ Все команды и права' },
-    { command: 'recent', description: '📚 Последние материалы' },
-    { command: 'dates', description: '📅 Зачёты, экзамены и дедлайны' },
-    { command: 'files', description: '🗂 Листинг всех файлов' },
-    { command: 'export', description: '🗜 Скачать архив ZIP' },
-    { command: 'add', description: '➕ Добавить заметку или ссылку (авторы)' },
-    { command: 'notify', description: '🔔 Уведомления о новинках: on / off' },
-    { command: 'contact', description: '✉️ Написать нам' },
-    { command: 'inbox', description: '📥 Входящие сообщения' },
-  ],
-})
+const privateCommands = [
+  { command: 'start', description: '🏠 Приветствие и меню' },
+  { command: 'menu', description: '🧭 Открыть меню разделов' },
+  { command: 'help', description: '❓ Все команды и права' },
+  { command: 'recent', description: '📚 Последние материалы' },
+  { command: 'dates', description: '📅 Зачёты, экзамены и дедлайны' },
+  { command: 'files', description: '🗂 Листинг всех файлов' },
+  { command: 'export', description: '🗜 Скачать архив ZIP' },
+  { command: 'newyear', description: '🎄 Анонимно поздравить с Новым годом' },
+  { command: 'add', description: '➕ Добавить заметку или ссылку (авторы)' },
+  { command: 'notify', description: '🔔 Уведомления о новинках: on / off' },
+  // «Написать нам» нужно людям вне белого списка; своим бот пояснит, что сервис только для чужих.
+  { command: 'contact', description: '✉️ Написать нам (для тех, кто вне белого списка)' },
+  { command: 'inbox', description: '📥 Входящие сообщения (только чтение)' },
+]
+await call('setMyCommands', { commands: privateCommands })
+// Администратору в его личном чате с ботом показываем ещё команды ответа и настроек.
+if (vars.ADMIN_ID && /^\d+$/u.test(String(vars.ADMIN_ID).trim())) {
+  try {
+    await call('setMyCommands', {
+      scope: { type: 'chat', chat_id: Number(String(vars.ADMIN_ID).trim()) },
+      commands: [
+        ...privateCommands,
+        { command: 'message', description: '📨 Прочитать входящее по номеру' },
+        { command: 'reply', description: '💬 Ответить на входящее' },
+        { command: 'settings', description: '⚙️ Настройки оформления и текстов' },
+      ],
+    })
+  } catch (error) {
+    // Если администратор ещё не открывал чат с ботом, персональное меню не поставить — не критично.
+    console.warn(`Команды администратора не установлены: ${error?.message || error}`)
+  }
+}
 await call('setMyCommands', {
   scope: { type: 'all_group_chats' },
   commands: [
@@ -87,6 +105,8 @@ await call('setMyDescription', {
     'Архив группы — общая база знаний в Telegram: конспекты, условия лабораторных, файлы и даты зачётов и экзаменов.',
     '',
     'Просто напиши вопрос словами — бот найдёт нужный материал или ответит по нему. Авторы могут добавлять новое.',
+    '',
+    '🎄 Анонимные поздравления с Новым годом, входящие и настройки — в меню бота.',
     '',
     'Открой /start — там короткое меню разделов.',
   ].join('\n'),

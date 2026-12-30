@@ -170,6 +170,74 @@ export function escapeHtml(value) {
     .replace(/>/gu, '&gt;')
 }
 
+const TELEGRAM_HTML_TAGS = new Set([
+  'b', 'strong', 'i', 'em', 'u', 'ins', 's', 'strike', 'del', 'tg-spoiler', 'code', 'pre', 'blockquote', 'a',
+])
+
+function escapeHtmlText(segment) {
+  return segment
+    .replace(/&(?!(?:lt|gt|amp|quot|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+}
+
+function escapeHtmlAttribute(value) {
+  // Уже существующие HTML-сущности не экранируем повторно: sanitize должен быть идемпотентным,
+  // иначе ссылка с ?a=1&b=2 после второго прохода превратится в ...&amp;amp;b=2.
+  return String(value)
+    .replace(/&(?!(?:[a-z][a-z0-9]{1,31}|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/gu, '&amp;')
+    .replace(/"/gu, '&quot;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+}
+
+/**
+ * Безопасная Telegram HTML-разметка для текстов, которые редактирует администратор.
+ * Оставляем только поддерживаемые теги (у ссылки — только http/https/tg), остальное экранируем,
+ * незакрытые теги закрываем, лишние закрывающие показываем как обычный текст.
+ */
+export function sanitizeTelegramHtml(value) {
+  const source = String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, '')
+  let output = ''
+  const stack = []
+  const tokenRe = /<[^>]*>/gu
+  let lastIndex = 0
+  let match
+  while ((match = tokenRe.exec(source))) {
+    output += escapeHtmlText(source.slice(lastIndex, match.index))
+    lastIndex = tokenRe.lastIndex
+    const token = match[0]
+    const parsed = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*?)>$/u.exec(token)
+    if (!parsed) { output += escapeHtmlText(token); continue }
+    const closing = parsed[1] === '/'
+    const name = parsed[2].toLowerCase()
+    const attrs = parsed[3].trim()
+    if (!TELEGRAM_HTML_TAGS.has(name)) { output += escapeHtmlText(token); continue }
+    if (closing) {
+      if (attrs) { output += escapeHtmlText(token); continue }
+      const index = stack.map(item => item.name).lastIndexOf(name)
+      if (index < 0) { output += escapeHtmlText(token); continue }
+      while (stack.length > index) output += `</${stack.pop().name}>`
+      continue
+    }
+    let open = `<${name}>`
+    if (name === 'a') {
+      const hrefMatch = /^href\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)')$/iu.exec(attrs)
+      const href = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? '') : ''
+      if (!hrefMatch || !/^(?:https?:\/\/|tg:\/\/)/iu.test(href)) { output += escapeHtmlText(token); continue }
+      open = `<a href="${escapeHtmlAttribute(href)}">`
+    } else if (attrs) {
+      output += escapeHtmlText(token)
+      continue
+    }
+    stack.push({ name, open })
+    output += open
+  }
+  output += escapeHtmlText(source.slice(lastIndex))
+  while (stack.length) output += `</${stack.pop().name}>`
+  return output.trim()
+}
+
 /** Стек открытых тегов в куске HTML — чтобы при разбиении закрыть их и открыть заново. */
 function openHtmlTags(fragment) {
   const stack = []

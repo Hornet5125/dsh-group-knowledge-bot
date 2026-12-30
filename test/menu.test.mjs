@@ -2,12 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  ADMIN_ID, callbackQuery, callsOf, makeHarness, person, privateText, sentTexts,
+  ADMIN_ID, callbackQuery, callsOf, makeHarness, person, privateText, seedUser, sentTexts,
 } from './helpers.mjs'
 
 const ADMIN = person(ADMIN_ID, { first_name: 'Андрей', username: 'andrey' })
 const OUTSIDER = person(4001, { first_name: 'Олег', username: 'oleg' })
-const MENU = ['menu:recent', 'menu:dates', 'menu:files', 'menu:export', 'menu:contact', 'menu:help']
+const READER = person(2001, { first_name: 'Маша', username: 'masha' })
+const MENU = ['menu:recent', 'menu:dates', 'menu:files', 'menu:export', 'menu:newyear', 'menu:help']
+const ADMIN_MENU = [...MENU, 'menu:settings']
 
 function menuButtons(message) {
   return message.params.reply_markup.inline_keyboard.flat().map(button => button.callback_data)
@@ -24,13 +26,13 @@ test('/start and /menu show the formatted main menu with section buttons', async
   assert.match(sent[0].params.text, /<blockquote>/)
   assert.match(sent[0].params.text, /Ты автор/)
   assert.match(sent[0].params.text, /Ты администратор/)
-  assert.deepEqual(menuButtons(sent[0]), MENU)
+  assert.deepEqual(menuButtons(sent[0]), ADMIN_MENU)
 
   await h.engine.handleUpdate(privateText('/menu', ADMIN, ADMIN.id, 902))
   sent = callsOf(h.telegram, 'sendMessage', ADMIN_ID)
   assert.equal(sent.length, 2)
   assert.equal(sent[1].params.parse_mode, 'HTML')
-  assert.deepEqual(menuButtons(sent[1]), MENU)
+  assert.deepEqual(menuButtons(sent[1]), ADMIN_MENU)
   const deleted = callsOf(h.telegram, 'deleteMessage', ADMIN_ID).map(call => call.params.message_id)
   assert.ok(deleted.includes(902), 'служебная команда /menu удалена')
   assert.ok(deleted.includes(1), 'прошлое меню заменено новым')
@@ -61,7 +63,7 @@ test('menu:help opens the section instead of reopening the menu, with a back but
   await h.engine.handleUpdate(callbackQuery(ADMIN, 'menu:home', { id: 'cb-home', messageId: 2 }))
   const home = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)
   assert.equal(home.params.parse_mode, 'HTML')
-  assert.deepEqual(menuButtons(home), MENU)
+  assert.deepEqual(menuButtons(home), ADMIN_MENU)
 })
 
 test('menu:dates and menu:files open content with a back-to-menu button; dates are formatted and escaped', async () => {
@@ -101,25 +103,37 @@ test('menu:dates and menu:files open content with a back-to-menu button; dates a
   assert.deepEqual(menuButtons(last), ['menu:home'])
 })
 
-test('menu:contact opens the contact prompt; cancelling replaces the screen with a short confirmation', async () => {
+test('a whitelisted reader sees no contact or settings buttons in the main menu', async () => {
+  const h = makeHarness()
+  await seedUser(h.store, READER.id, { first_name: READER.first_name, username: READER.username, allowed: 1 })
+  await h.engine.handleUpdate(privateText('/start', READER))
+
+  const sent = callsOf(h.telegram, 'sendMessage', READER.id).at(-1)
+  assert.deepEqual(menuButtons(sent), MENU)
+})
+
+test('menu:contact is closed for whitelisted users; menu:settings opens admin settings with a back button', async () => {
   const h = makeHarness()
   await h.engine.handleUpdate(privateText('/start', ADMIN, ADMIN.id, 931))
   await h.engine.handleUpdate(callbackQuery(ADMIN, 'menu:contact', { id: 'cb-contact', messageId: 1 }))
 
-  const photo = callsOf(h.telegram, 'sendPhoto', ADMIN_ID).at(-1)
-  assert.equal(photo.params.parse_mode, 'HTML')
-  assert.match(photo.params.caption, /Написать нам/)
-  assert.equal(photo.params.reply_markup.inline_keyboard[0][0].callback_data, 'contact:cancel')
-  assert.ok(await h.store.getContactSession(ADMIN_ID), 'включён режим ожидания сообщения')
-
-  await h.engine.handleUpdate(callbackQuery(ADMIN, 'contact:cancel', { id: 'cb-cancel', messageId: 2 }))
-  const last = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)
+  assert.equal(await h.store.getContactSession(ADMIN_ID), null, 'режим «Написать нам» не включён')
+  assert.equal(callsOf(h.telegram, 'sendPhoto', ADMIN_ID).length, 0, 'картинка для чужаков не отправлена')
+  let last = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)
   assert.equal(last.params.parse_mode, 'HTML')
-  assert.match(last.params.text, /отменил сообщение нам/)
+  assert.match(last.params.text, /только для тех, кто вне белого списка/)
+  assert.deepEqual(menuButtons(last), ['menu:home'])
   assert.ok(
-    callsOf(h.telegram, 'deleteMessage', ADMIN_ID).some(call => call.params.message_id === 2),
-    'картинка с кнопкой удалена',
+    callsOf(h.telegram, 'deleteMessage', ADMIN_ID).some(call => call.params.message_id === 1),
+    'меню заменено пояснением',
   )
+
+  await h.engine.handleUpdate(callbackQuery(ADMIN, 'menu:settings', { id: 'cb-settings', messageId: 2 }))
+  last = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)
+  assert.equal(last.params.parse_mode, 'HTML')
+  assert.match(last.params.text, /Настройки оформления/)
+  assert.match(last.params.text, /<b>title<\/b>/)
+  assert.deepEqual(menuButtons(last), ['menu:home'])
 })
 
 test('a stranger pressing a menu button gets the access screen, not archive sections', async () => {

@@ -632,6 +632,80 @@ export function createStore({ db, bucket, kv = null }) {
     )
   }
 
+  // ---------- настройки оформления (/settings) ----------
+  async function getBotSettings() {
+    const rows = await all('SELECT key, value FROM bot_settings ORDER BY key')
+    const result = {}
+    for (const row of rows || []) {
+      if (typeof row?.key === 'string' && row.key) result[row.key] = String(row.value ?? '')
+    }
+    return result
+  }
+
+  async function setBotSetting(key, value, nowMs = Date.now()) {
+    await run(
+      `INSERT INTO bot_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      String(key), String(value), Number(nowMs),
+    )
+  }
+
+  async function deleteBotSetting(key) {
+    const info = await run('DELETE FROM bot_settings WHERE key = ?', String(key))
+    return changes(info)
+  }
+
+  async function clearBotSettings() {
+    const info = await run('DELETE FROM bot_settings')
+    return changes(info)
+  }
+
+  // ---------- анонимные поздравления с Новым годом ----------
+  async function setNewyearSession(chatId, recipientId, expiresAt) {
+    await run(
+      `INSERT INTO newyear_sessions (chat_id, recipient_id, expires_at) VALUES (?, ?, ?)
+       ON CONFLICT(chat_id) DO UPDATE SET recipient_id = excluded.recipient_id, expires_at = excluded.expires_at`,
+      String(chatId), String(recipientId), Number(expiresAt),
+    )
+  }
+
+  async function getNewyearSession(chatId) {
+    return first('SELECT chat_id, recipient_id, expires_at FROM newyear_sessions WHERE chat_id = ?', String(chatId))
+  }
+
+  async function clearNewyearSession(chatId) {
+    const info = await run('DELETE FROM newyear_sessions WHERE chat_id = ?', String(chatId))
+    return changes(info)
+  }
+
+  async function countNewyearGreetings(senderId, day) {
+    const row = await first(
+      'SELECT COUNT(*) AS count FROM newyear_greetings WHERE sender_id = ? AND day = ?',
+      String(senderId), String(day),
+    )
+    return Number(row?.count || 0)
+  }
+
+  async function createNewyearGreeting(data = {}) {
+    const result = await db.prepare(
+      `INSERT INTO newyear_greetings (sender_id, recipient_id, content, delivered, day, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       RETURNING id`,
+    ).bind(...args([
+      String(data.senderId ?? data.sender_id ?? ''),
+      String(data.recipientId ?? data.recipient_id ?? ''),
+      String(data.content || ''),
+      Number(data.delivered) === 1 ? 1 : 0,
+      String(data.day || ''),
+      Number(data.createdAt ?? data.created_at ?? Date.now()),
+    ])).all()
+    return Number(result?.results?.[0]?.id)
+  }
+
+  async function markNewyearDelivered(id, delivered) {
+    await run('UPDATE newyear_greetings SET delivered = ? WHERE id = ?', delivered ? 1 : 0, Number(id))
+  }
+
   // ---------- короткая память обычного разговора (режим «чат») ----------
   /**
    * Добавить сообщение диалога и оставить только последние keep сообщений.
@@ -725,6 +799,7 @@ export function createStore({ db, bucket, kv = null }) {
     const keep = Math.max(2, Math.min(10, Number(chatKeep) || 10))
     const contactMessagesDeleted = await purgeExpiredContacts({ nowMs: now, contactRetentionMs })
     const sessions = await run('DELETE FROM contact_sessions WHERE expires_at <= ?', now)
+    const newyearSessions = await run('DELETE FROM newyear_sessions WHERE expires_at <= ?', now)
     const botMessages = await run(
       'DELETE FROM private_bot_messages WHERE created_at <= ?',
       now - BOT_MESSAGE_TRACKING_MS,
@@ -742,6 +817,7 @@ export function createStore({ db, bucket, kv = null }) {
     return {
       contactMessagesDeleted,
       contactSessionsDeleted: changes(sessions),
+      newyearSessionsDeleted: changes(newyearSessions),
       chatMessagesDeleted: changes(chat),
       botMessagesDeleted: changes(botMessages),
     }
@@ -767,6 +843,11 @@ export function createStore({ db, bucket, kv = null }) {
     setContactSession, getContactSession, clearContactSession,
     countContactMessages, createContactMessage, getContactMessage,
     listContactMessages, markContactDelivered, markContactDeliveryFailed, markContactReplied,
+    // настройки оформления
+    getBotSettings, setBotSetting, deleteBotSetting, clearBotSettings,
+    // анонимные поздравления с Новым годом
+    setNewyearSession, getNewyearSession, clearNewyearSession,
+    countNewyearGreetings, createNewyearGreeting, markNewyearDelivered,
     // short chat memory
     addChatMessage, getChatHistory, clearChatHistory,
     // сообщения бота в личных чатах

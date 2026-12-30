@@ -73,9 +73,11 @@ test('the button starts contact mode; a stranger message reaches every whitelist
     assert.match(texts, /@oleg/)
     assert.match(texts, new RegExp(String(OUTSIDER.id)))
     assert.ok(texts.includes(message), 'текст сообщения доходит без искажений')
-    assert.match(texts, /\/reply 1/)
     assert.match(texts, /\/inbox/)
   }
+  assert.match(sentTexts(h.telegram, ADMIN.id).join('\n'), /\/reply 1/, 'отвечать чужаку может администратор')
+  assert.doesNotMatch(sentTexts(h.telegram, READER.id).join('\n'), /\/reply/, 'свои читают входящие, но не отвечают чужакам')
+  assert.doesNotMatch(sentTexts(h.telegram, AUTHOR.id).join('\n'), /\/reply/, 'автор без прав администратора тоже только читает')
 
   assert.equal(callsOf(h.telegram, 'sendMessage', GROUP).length, 0, 'в общий чат сообщение не дублируется')
   assert.equal(callsOf(h.telegram, 'copyMessage', GROUP).length, 0)
@@ -85,7 +87,7 @@ test('the button starts contact mode; a stranger message reaches every whitelist
   assert.equal(h.ai.calls.classify.length + h.ai.calls.embed.length, 0)
 })
 
-test('media is copied to every whitelist recipient; a whitelisted non-admin reads it in /inbox and /message and can /reply', async () => {
+test('media is copied to every whitelist recipient; a whitelisted non-admin reads the inbox but cannot reply — only the admin replies', async () => {
   const h = makeHarness()
   await seedUser(h.store, READER.id, { first_name: READER.first_name, username: READER.username, allowed: 1 })
   await seedUser(h.store, AUTHOR.id, { first_name: AUTHOR.first_name, username: AUTHOR.username, role: 'author' })
@@ -114,24 +116,39 @@ test('media is copied to every whitelist recipient; a whitelisted non-admin read
   assert.match(inbox, /Олег/)
   assert.match(inbox, /фото/)
   assert.match(inbox, /Фото с опечаткой в лабе/)
-  assert.match(inbox, /\/reply <номер>/)
+  assert.match(inbox, /\/message <номер>/)
+  assert.match(inbox, /Отвечает на входящие администратор/)
+  assert.doesNotMatch(inbox, /\/reply/, 'читателю не предлагают отвечать')
 
   const copiesBefore = callsOf(h.telegram, 'copyMessage', READER.id).length
   await h.engine.handleUpdate(privateText('/message 1', READER))
   const messageText = sentTexts(h.telegram, READER.id).at(-1)
   assert.match(messageText, /#1 · фото/)
   assert.match(messageText, /Фото с опечаткой в лабе/)
-  assert.match(messageText, /Ответить: \/reply 1/)
+  assert.match(messageText, /Ответить на сообщение может администратор/)
+  assert.doesNotMatch(messageText, /\/reply 1/, 'читатель не может отвечать автору обращения')
   assert.equal(callsOf(h.telegram, 'copyMessage', READER.id).length, copiesBefore + 1, '/message повторно присылает медиа')
 
+  // Читатель из белого списка пробует ответить: бот отказывает, чужак ничего не получает.
   await h.engine.handleUpdate(privateText('/reply 1 Спасибо, передадим в группу!', READER))
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /Отвечать на входящие может только администратор/)
+  assert.doesNotMatch(sentTexts(h.telegram, OUTSIDER.id).join('\n'), /Ответ на ваше сообщение #1/)
+  assert.equal((await h.store.getContactMessage(1)).replied_at, null, 'ответ читателя не сохранился')
+  await h.engine.handleUpdate(privateText('/message 1', ADMIN))
+  assert.match(sentTexts(h.telegram, ADMIN.id).at(-1), /Ответить: \/reply 1/, 'администратору отвечать можно')
+
+  await h.engine.handleUpdate(privateText('/reply 1 Спасибо, передадим в группу!', ADMIN))
   const replyText = sentTexts(h.telegram, OUTSIDER.id).at(-1)
   assert.match(replyText, /Ответ на ваше сообщение #1/)
   assert.match(replyText, /Спасибо, передадим в группу!/)
-  assert.match(sentTexts(h.telegram, READER.id).at(-1), /Ответ на сообщение #1 отправлен автору/)
-  const replied = await h.store.getContactMessage(1)
+  assert.match(sentTexts(h.telegram, ADMIN.id).at(-1), /Ответ на сообщение #1 отправлен автору/)
+  let replied = await h.store.getContactMessage(1)
   assert.equal(replied.reply_text, 'Спасибо, передадим в группу!')
   assert.ok(replied.replied_at > 0)
+
+  // Теперь и читатель видит в /message, что ответ уже отправлен администратором.
+  await h.engine.handleUpdate(privateText('/message 1', READER))
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /Наш ответ: Спасибо, передадим в группу!/)
 })
 
 test('people outside the whitelist cannot read the inbox or reply; group membership alone does not grant the bot inbox', async () => {
@@ -235,12 +252,81 @@ test('if Telegram rejects the picture, the contact info still arrives as text wi
   assert.equal(call.params.reply_markup.inline_keyboard[0][0].callback_data, 'contact:start')
 })
 
-test('a whitelisted reader can also use /contact; the sender does not get their own message as an incoming one', async () => {
+test('«Написать нам» only works for outsiders: whitelisted readers and the admin cannot create contact messages or sessions', async () => {
   const h = makeHarness()
   await seedUser(h.store, READER.id, { first_name: READER.first_name, username: READER.username, allowed: 1 })
 
+  // Текст после /contact не должен уйти администрации.
   await h.engine.handleUpdate(privateText('/contact Привет от Маши для своих', READER))
-  assert.match(sentTexts(h.telegram, ADMIN.id).join('\n'), /Привет от Маши для своих/)
-  assert.doesNotMatch(sentTexts(h.telegram, READER.id).join('\n'), /Привет от Маши для своих/)
-  assert.match(sentTexts(h.telegram, READER.id).at(-1), /передано всем в белом списке/)
+  assert.equal(contactRows(h).length, 0, 'сообщение своего не сохраняется как обращение')
+  assert.doesNotMatch(sentTexts(h.telegram, ADMIN.id).join('\n'), /Привет от Маши для своих/)
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /только для тех, кто вне белого списка/)
+
+  // /contact без текста не включает режим ожидания.
+  await h.engine.handleUpdate(privateText('/contact', READER))
+  assert.equal(await h.store.getContactSession(String(READER.id)), null)
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /только для тех, кто вне белого списка/)
+
+  // Старая кнопка «Написать нам» у своего тоже не открывает режим.
+  await h.engine.handleUpdate(callbackQuery(READER, 'contact:start', { id: 'cb-reader-contact', messageId: 5 }))
+  assert.equal(await h.store.getContactSession(String(READER.id)), null)
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /только для тех, кто вне белого списка/)
+
+  // Даже если сессия осталась с прежних версий, после получения доступа она не срабатывает.
+  await h.store.setContactSession(String(READER.id), h.clock.current.getTime() + 60_000)
+  await h.engine.handleUpdate(privateText('Привет, я уже свой', READER))
+  assert.equal(await h.store.getContactSession(String(READER.id)), null, 'устаревшая сессия снята')
+  assert.equal(contactRows(h).length, 0, 'текст своего не ушёл как обращение')
+
+  // Администратору сервис тоже не нужен — он сам отвечает на входящие.
+  await h.engine.handleUpdate(privateText('/contact Своё сообщение', ADMIN))
+  assert.equal(contactRows(h).length, 0)
+  assert.match(sentTexts(h.telegram, ADMIN.id).at(-1), /только для тех, кто вне белого списка/)
+})
+
+test('in group mode «Написать нам» is gated by the whitelist, not by group access; an allowed member outside the group stays in the whitelist', async () => {
+  const GROUP = '-100777'
+  const h = makeHarness({ env: { GROUP_CHAT_ID: GROUP } })
+  await seedUser(h.store, READER.id, { first_name: READER.first_name, username: READER.username, allowed: 1 })
+  h.telegram.members.set(`${GROUP}:${READER.id}`, 'left')
+
+  // Явно допущенный читатель вне группы: доступа к архиву сейчас нет, но он в белом списке.
+  await h.engine.handleUpdate(privateText('/contact Привет от Маши', READER))
+  assert.equal(contactRows(h).length, 0, 'свой из белого списка не создаёт обращение')
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /только для тех, кто вне белого списка/)
+  await h.engine.handleUpdate(privateText('/contact', READER))
+  assert.equal(await h.store.getContactSession(String(READER.id)), null)
+  await h.engine.handleUpdate(callbackQuery(READER, 'contact:start', { id: 'cb-left-contact', messageId: 5 }))
+  assert.equal(await h.store.getContactSession(String(READER.id)), null, 'старая кнопка не включает режим')
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /только для тех, кто вне белого списка/)
+
+  await h.store.setContactSession(String(READER.id), h.clock.current.getTime() + 60_000)
+  await h.engine.handleUpdate(privateText('Привет, я в белом списке', READER))
+  assert.equal(await h.store.getContactSession(String(READER.id)), null, 'устаревшая сессия снята')
+  assert.equal(contactRows(h).length, 0)
+
+  // Читать входящие явно допущенный человек может, даже не состоя в группе; отвечать — нет.
+  await h.store.createContactMessage({
+    userId: String(OUTSIDER.id), chatId: String(OUTSIDER.id), username: 'oleg', firstName: 'Олег',
+    kind: 'text', content: 'Сообщение для Маши', userMessageId: 9, day: '2026-12-30',
+    createdAt: h.clock.current.getTime(),
+  })
+  await h.engine.handleUpdate(privateText('/inbox', READER))
+  assert.match(sentTexts(h.telegram, READER.id).at(-1), /Сообщение для Маши/)
+  assert.doesNotMatch(sentTexts(h.telegram, READER.id).at(-1), /\/reply/)
+
+  // А участник группы, которого нет в белом списке, — «чужак» для связи с нами: писать нам может.
+  const MEMBER = person(5001, { first_name: 'Кирилл', username: 'kirill' })
+  h.telegram.members.set(`${GROUP}:${MEMBER.id}`, 'member')
+  await h.engine.handleUpdate(privateText('/contact', MEMBER))
+  const prompt = callsOf(h.telegram, 'sendPhoto', MEMBER.id).at(-1)
+  assert.match(prompt.params.caption, /Написать нам/)
+  assert.doesNotMatch(prompt.params.caption, /Доступа к архиву пока нет/, 'доступ к архиву у него есть, но в белом списке его нет')
+  assert.ok(await h.store.getContactSession(String(MEMBER.id)), 'режим ожидания включён')
+  await h.engine.handleUpdate(privateText('Сообщение от участника группы', MEMBER))
+  const rows = contactRows(h)
+  assert.equal(rows.length, 2)
+  assert.equal(rows[1].content, 'Сообщение от участника группы')
+  assert.equal(rows[1].delivered, 1)
+  assert.match(sentTexts(h.telegram, ADMIN.id).join('\n'), /Сообщение от участника группы/)
 })

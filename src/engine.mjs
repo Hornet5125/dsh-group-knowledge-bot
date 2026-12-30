@@ -8,6 +8,7 @@ import {
 import { CONTACT_IMAGE_FILENAME, CONTACT_IMAGE_MIME, contactImageBytes } from './contact-image.mjs'
 import { formatEventLine, groundEventsToText, normalizeEvents } from './events.mjs'
 import { fastIntent, fallbackIntent } from './intent.mjs'
+import { BOT_SETTINGS, BOT_SETTING_KEYS, DEFAULT_BOT_TITLE, normalizeSettingValue } from './settings.mjs'
 import {
   archivePathForFile, buildListing, buildManifest, dateStamp, exportReadme, formatBytes, formatDate, formatDateTime,
 } from './catalog.mjs'
@@ -144,7 +145,9 @@ export function createEngine({
 }) {
   if (!telegramClient) throw new Error('telegram is required')
   if (!store) throw new Error('store is required')
-  const T = texts(config)
+  // Тексты пересобираются на каждом обновлении: администратор может менять их через /settings.
+  let T = texts(config)
+  let currentSettings = {}
   const L = config.limits
   const S = config.search
   const adminId = String(config.adminId || '')
@@ -152,6 +155,16 @@ export function createEngine({
   const groupChatId = String(config.groupChatId || '')
 
   const nowMs = () => now().getTime()
+
+  /** Загрузить настройки оформления из D1; при сбое работаем со стандартными текстами. */
+  async function refreshTexts() {
+    let settings = {}
+    if (typeof store.getBotSettings === 'function') {
+      try { settings = (await store.getBotSettings()) || {} } catch { settings = {} }
+    }
+    currentSettings = settings
+    T = texts(config, settings)
+  }
 
   function warn(event, meta = {}) {
     try { logger.warn?.(event, meta) } catch { /* логирование не должно ломать бота */ }
@@ -337,15 +350,18 @@ export function createEngine({
     return { inline_keyboard: [[{ text: 'Отмена', callback_data: 'contact:cancel' }]] }
   }
 
-  /** Главное меню в личке: кнопки-разделы вместо длинного списка команд. */
-  function mainMenuKeyboard() {
-    return {
-      inline_keyboard: [
-        [{ text: '📚 Последние', callback_data: 'menu:recent' }, { text: '📅 Даты', callback_data: 'menu:dates' }],
-        [{ text: '🗂 Все файлы', callback_data: 'menu:files' }, { text: '🗜 Экспорт', callback_data: 'menu:export' }],
-        [{ text: '✉️ Написать нам', callback_data: 'menu:contact' }, { text: '❓ Помощь', callback_data: 'menu:help' }],
-      ],
-    }
+  /**
+   * Главное меню в личке: кнопки-разделы вместо длинного списка команд.
+   * «Написать нам» сюда не попадает: этот сервис только для людей вне белого списка.
+   */
+  function mainMenuKeyboard(role = 'reader') {
+    const rows = [
+      [{ text: '📚 Последние', callback_data: 'menu:recent' }, { text: '📅 Даты', callback_data: 'menu:dates' }],
+      [{ text: '🗂 Все файлы', callback_data: 'menu:files' }, { text: '🗜 Экспорт', callback_data: 'menu:export' }],
+      [{ text: '🎄 Поздравить', callback_data: 'menu:newyear' }, { text: '❓ Помощь', callback_data: 'menu:help' }],
+    ]
+    if (role === 'admin') rows.push([{ text: '⚙️ Настройки', callback_data: 'menu:settings' }])
+    return { inline_keyboard: rows }
   }
 
   function menuBackKeyboard() {
@@ -442,15 +458,18 @@ export function createEngine({
     const who = escapeHtml(`${displayName(from)}${from.username ? ` (@${from.username})` : ''} · ID ${userId}`)
     const label = contactKindLabel(kind)
     const replyHint = `Ответить автору: /reply ${id} &lt;текст&gt;\nВсе входящие: /inbox`
+    const readOnlyHint = 'Отвечает администратор. Все входящие: /inbox'
     let delivered = 0
     let firstMessageId = null
 
     for (const recipientId of recipients) {
+      // Отвечать чужакам может только администратор; остальные свои читают входящие.
+      const hint = adminId && String(recipientId) === adminId ? replyHint : readOnlyHint
       if (kind === 'text') {
         try {
           const result = await sendMessage(
             recipientId,
-            `📨 <b>Сообщение №${id}</b>\nОт: ${who}\n\n${escapeHtml(content)}\n\n— — —\n${replyHint}`,
+            `📨 <b>Сообщение №${id}</b>\nОт: ${who}\n\n${escapeHtml(content)}\n\n— — —\n${hint}`,
             { parse_mode: 'HTML' },
           )
           if (firstMessageId == null) firstMessageId = Number(result?.message_id) || null
@@ -464,7 +483,7 @@ export function createEngine({
       try {
         const headerResult = await sendMessage(
           recipientId,
-          `📨 <b>Сообщение №${id}</b>\nОт: ${who}\nТип: ${label}\n\n${replyHint}`,
+          `📨 <b>Сообщение №${id}</b>\nОт: ${who}\nТип: ${label}\n\n${hint}`,
           { parse_mode: 'HTML' },
         )
         if (firstMessageId == null) firstMessageId = Number(headerResult?.message_id) || null
@@ -597,7 +616,7 @@ export function createEngine({
     })
   }
 
-  async function handleInbox(chatId, args) {
+  async function handleInbox(chatId, args, { canReply = false } = {}) {
     const raw = String(args || '').trim()
     let limit = 10
     if (raw) {
@@ -628,11 +647,11 @@ export function createEngine({
         `   ${contactExcerpt(message.content, 100)}`,
       )
     }
-    lines.push('', T.contactInboxHint)
+    lines.push('', T.contactInboxHint(canReply))
     await sendMessage(chatId, lines.join('\n'))
   }
 
-  async function handleReadContact(chatId, args) {
+  async function handleReadContact(chatId, args, { canReply = false } = {}) {
     const raw = String(args || '').trim()
     if (!/^\d+$/u.test(raw)) {
       await sendMessage(chatId, T.contactMessageHint)
@@ -659,7 +678,7 @@ export function createEngine({
       message.content,
     ]
     if (message.reply_text) lines.push('', `Наш ответ: ${message.reply_text}`)
-    lines.push('', `Ответить: /reply ${message.id} <текст>`)
+    lines.push('', canReply ? `Ответить: /reply ${message.id} <текст>` : T.contactReplyAdminOnly)
     await sendMessage(chatId, lines.join('\n'))
     if (message.kind !== 'text' && message.user_message_id && message.chat_id) {
       try {
@@ -709,6 +728,294 @@ export function createEngine({
     await store.markContactReplied(id, replyText, nowMs()).catch(() => {})
     info('contact reply sent', { contactId: id })
     await sendMessage(chatId, T.contactReplySent(id, who), { parse_mode: 'HTML' })
+  }
+
+  // ---------- анонимные поздравления с Новым годом ----------
+  function newyearCancelKeyboard() {
+    return { inline_keyboard: [[{ text: 'Отмена', callback_data: 'newyear:cancel' }]] }
+  }
+
+  function newyearAfterKeyboard() {
+    return {
+      inline_keyboard: [[
+        { text: '🎄 Поздравить ещё', callback_data: 'newyear:start' },
+        { text: '🏠 В меню', callback_data: 'menu:home' },
+      ]],
+    }
+  }
+
+  async function getActiveNewyearSession(chatId) {
+    let session
+    try { session = await store.getNewyearSession(chatId) } catch { return null }
+    if (!session) return null
+    if (Number(session.expires_at) <= nowMs()) {
+      try { await store.clearNewyearSession(chatId) } catch { /* истёкшую сессию уберёт cron */ }
+      return null
+    }
+    return session
+  }
+
+  function newyearUserLabel(user = {}) {
+    const name = String(user.name || user.first_name || '').trim() || 'Без имени'
+    const username = String(user.username || '').replace(/^@/u, '').trim()
+    return username ? `${name} (@${username})` : name
+  }
+
+  /** Кнопка получателя: имя и @username, чтобы отправитель понимал, кого выбирает. */
+  function newyearButtonLabel(user) {
+    // Режем по кодовым точкам, а не по UTF-16: иначе эмодзи на границе может разорваться на суррогаты.
+    return Array.from(`🎁 ${newyearUserLabel(user)}`).slice(0, 60).join('')
+  }
+
+  /**
+   * Получатели — известные боту люди с доступом к архиву, кроме самого отправителя.
+   * В режиме группы это ещё и участники группы, которые уже писали боту (их можно проверить).
+   */
+  async function newyearRecipients(senderId) {
+    const sender = String(senderId)
+    const found = new Map()
+    if (adminId && adminId !== sender) {
+      let admin = { id: adminId, name: 'Администратор', username: '' }
+      try {
+        const row = await store.getUser(adminId)
+        if (row) {
+          admin = {
+            id: adminId,
+            name: String(row.first_name || '').trim() || 'Администратор',
+            username: String(row.username || ''),
+          }
+        }
+      } catch { /* имя не критично */ }
+      found.set(adminId, admin)
+    }
+    let users = []
+    try { users = await store.listUsers(100) } catch { warn('newyear recipients lookup failed', {}) }
+    for (const row of users || []) {
+      const id = String(row.chat_id)
+      if (!id || id === sender || found.has(id)) continue
+      let allowed = row.role === 'author' || Number(row.allowed) === 1
+      if (!allowed && groupChatId) {
+        const check = await checkGroupMember(groupChatId, id)
+        allowed = check.ok && check.member
+      }
+      if (!allowed) continue
+      const name = String(row.first_name || '').trim() || (row.username ? `@${row.username}` : `ID ${id}`)
+      found.set(id, { id, name, username: String(row.username || '') })
+      if (found.size >= L.newyearRecipientsLimit) break
+    }
+    return [...found.values()].slice(0, L.newyearRecipientsLimit)
+  }
+
+  async function handleNewyearStart(chatId, userId) {
+    await store.clearContactSession(chatId).catch(() => {})
+    await store.clearNewyearSession(chatId).catch(() => {})
+    const recipients = await newyearRecipients(userId)
+    if (!recipients.length) {
+      await sendMessage(chatId, T.newyearNoRecipients, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+      return
+    }
+    const rows = recipients.map(user => [{
+      text: newyearButtonLabel(user),
+      callback_data: `newyear:pick:${user.id}`,
+    }])
+    rows.push([{ text: '🏠 В меню', callback_data: 'menu:home' }])
+    await sendMessage(chatId, T.newyearPick({ limit: L.newyearDailyLimit }), {
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: rows },
+    })
+  }
+
+  async function startNewyearFor(chatId, senderId, recipientId) {
+    const recipients = await newyearRecipients(senderId)
+    const recipient = recipients.find(user => user.id === String(recipientId))
+    if (!recipient) {
+      await sendMessage(chatId, T.newyearRecipientGone, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+      return
+    }
+    await store.clearContactSession(chatId).catch(() => {})
+    await store.discardPending(chatId).catch(() => { /* черновик материала не мешает поздравлению */ })
+    const startedAt = nowMs()
+    try {
+      await store.setNewyearSession(chatId, recipient.id, startedAt + L.newyearTtlMs)
+    } catch {
+      await sendMessage(chatId, T.newyearSaveFailed)
+      return
+    }
+    await sendMessage(chatId, T.newyearPrompt({
+      recipient: newyearUserLabel(recipient),
+      max: L.newyearMaxChars,
+      minutes: Math.max(1, Math.round(L.newyearTtlMs / 60000)),
+    }), { parse_mode: 'HTML', reply_markup: newyearCancelKeyboard() })
+  }
+
+  async function handleCancelNewyear(chatId) {
+    await store.clearNewyearSession(chatId).catch(() => {})
+    await sendMessage(chatId, T.newyearCancelled, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+  }
+
+  async function handleNewyearContent(message, { chatId, userId }) {
+    const session = await getActiveNewyearSession(chatId)
+    if (!session) return
+    const text = typeof message.text === 'string' ? message.text.trim() : ''
+    if (!text) {
+      await sendMessage(chatId, T.newyearNeedText, { parse_mode: 'HTML', reply_markup: newyearCancelKeyboard() })
+      return
+    }
+    if (text.length > L.newyearMaxChars) {
+      await sendMessage(chatId, T.newyearTooLong(L.newyearMaxChars), { parse_mode: 'HTML', reply_markup: newyearCancelKeyboard() })
+      return
+    }
+
+    const day = dayKey(now(), L.utcOffsetHours)
+    let used
+    try {
+      used = await store.countNewyearGreetings(userId, day)
+    } catch {
+      await sendMessage(chatId, T.newyearSaveFailed)
+      return
+    }
+    if (used >= L.newyearDailyLimit) {
+      await store.clearNewyearSession(chatId).catch(() => {})
+      await sendMessage(chatId, T.newyearLimit(L.newyearDailyLimit), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+      return
+    }
+
+    // Получателя проверяем заново: доступ могли закрыть, пока человек писал поздравление.
+    const recipients = await newyearRecipients(userId)
+    const recipient = recipients.find(user => user.id === String(session.recipient_id))
+    if (!recipient) {
+      await store.clearNewyearSession(chatId).catch(() => {})
+      await sendMessage(chatId, T.newyearRecipientGone, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+      return
+    }
+
+    let greetingId
+    try {
+      greetingId = await store.createNewyearGreeting({
+        senderId: userId,
+        recipientId: recipient.id,
+        content: text,
+        day,
+        createdAt: nowMs(),
+      })
+      if (!Number.isSafeInteger(greetingId) || greetingId <= 0) throw new Error('newyear insert failed')
+    } catch {
+      await sendMessage(chatId, T.newyearSaveFailed)
+      return
+    }
+
+    let delivered = false
+    try {
+      // В поздравлении нет ни имени, ни username, ни id отправителя — только текст и имя получателя.
+      // sendMessage сам режет длинный HTML на части ≤3800 символов, поэтому кастомная шапка
+      // с множеством подстановок не упрётся в лимит Telegram и не будет принята за блокировку.
+      await sendMessage(recipient.id, T.newyearGreeting({ name: recipient.name, text }), {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+      })
+      delivered = true
+    } catch {
+      warn('newyear delivery failed', { greetingId })
+    }
+    await store.markNewyearDelivered(greetingId, delivered).catch(() => {})
+    await store.clearNewyearSession(chatId).catch(() => {})
+    info('newyear greeting handled', { greetingId, delivered })
+    const recipientLabel = newyearUserLabel(recipient)
+    await sendMessage(
+      chatId,
+      delivered ? T.newyearSent(recipientLabel) : T.newyearDeliveryFailed(recipientLabel),
+      { parse_mode: 'HTML', reply_markup: newyearAfterKeyboard() },
+    )
+  }
+
+  // ---------- настройки оформления (/settings) ----------
+  async function showSettings(chatId, prefix = '') {
+    const lines = []
+    if (prefix) lines.push(prefix, '')
+    lines.push(T.settingsTitle, '')
+    for (const key of BOT_SETTING_KEYS) {
+      const def = BOT_SETTINGS[key]
+      const custom = currentSettings[key]
+      let status
+      if (custom) {
+        status = key === 'title'
+          ? `сейчас: «${escapeHtml(truncateText(custom, 80))}»`
+          : `сейчас: своё (${custom.length} симв.)`
+      } else {
+        status = key === 'title' ? `сейчас: «${escapeHtml(DEFAULT_BOT_TITLE)}»` : 'сейчас: по умолчанию'
+      }
+      lines.push(`<b>${key}</b> — ${escapeHtml(def.label)} · ${status}`)
+    }
+    lines.push('', T.settingsUsage)
+    await sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+  }
+
+  async function handleSettings(chatId, args) {
+    const raw = String(args || '').trim()
+    if (!raw || raw === 'list' || raw === 'список') {
+      await showSettings(chatId)
+      return
+    }
+    if (/^(?:reset|сброс|сбросить)$/iu.test(raw)) {
+      await sendMessage(chatId, T.settingsUsage, { parse_mode: 'HTML' })
+      return
+    }
+
+    const resetMatch = /^(?:reset|сброс|сбросить)\s+([a-z_]+|all|все|всё)$/iu.exec(raw)
+    if (resetMatch) {
+      const target = resetMatch[1].toLowerCase()
+      let message
+      if (target === 'all' || target === 'все' || target === 'всё') {
+        try { await store.clearBotSettings() } catch {
+          await sendMessage(chatId, T.settingsSaveFailed)
+          return
+        }
+        message = T.settingsResetAll
+      } else if (!BOT_SETTINGS[target]) {
+        await sendMessage(chatId, T.settingsUnknownKey(target), { parse_mode: 'HTML' })
+        return
+      } else {
+        try { await store.deleteBotSetting(target) } catch {
+          await sendMessage(chatId, T.settingsSaveFailed)
+          return
+        }
+        message = T.settingsReset(target)
+      }
+      await refreshTexts()
+      info('bot setting reset', { key: target })
+      await showSettings(chatId, message)
+      return
+    }
+
+    const setMatch = /^(?:(?:set|установить)\s+)?([a-z_]+)(?:\s+([\s\S]*))?$/iu.exec(raw)
+    if (setMatch) {
+      const key = setMatch[1].toLowerCase()
+      if (!BOT_SETTINGS[key]) {
+        await sendMessage(chatId, T.settingsUnknownKey(key), { parse_mode: 'HTML' })
+        return
+      }
+      const normalized = normalizeSettingValue(key, setMatch[2] ?? '')
+      if (normalized.error === 'empty') {
+        await sendMessage(chatId, T.settingsEmpty(key), { parse_mode: 'HTML' })
+        return
+      }
+      if (normalized.error === 'too_long') {
+        await sendMessage(chatId, T.settingsTooLong(key, normalized.max), { parse_mode: 'HTML' })
+        return
+      }
+      try {
+        await store.setBotSetting(key, normalized.value, nowMs())
+      } catch {
+        await sendMessage(chatId, T.settingsSaveFailed)
+        return
+      }
+      await refreshTexts()
+      info('bot setting updated', { key })
+      await showSettings(chatId, T.settingsSaved(key))
+      return
+    }
+
+    await sendMessage(chatId, T.settingsUsage, { parse_mode: 'HTML' })
   }
 
   // ---------- quotas ----------
@@ -2089,6 +2396,12 @@ export function createEngine({
     await sendMessage(chatId, T.notifyUsage)
   }
 
+  /** Роль или доступ изменились — старые черновики обращений и поздравлений больше не действуют. */
+  async function clearDraftSessions(chatId) {
+    await store.clearContactSession(chatId).catch(() => {})
+    await store.clearNewyearSession(chatId).catch(() => {})
+  }
+
   async function handleGrant(chatId, args, grant) {
     const target = parseTarget(args)
     if (!target) {
@@ -2108,6 +2421,7 @@ export function createEngine({
     }
     if (grant) {
       await store.setAuthor(user.chat_id, true)
+      await clearDraftSessions(user.chat_id)
       await sendMessage(chatId, T.granted(who))
     } else {
       if (user.role !== 'author') {
@@ -2115,6 +2429,7 @@ export function createEngine({
         return
       }
       await store.setAuthor(user.chat_id, false)
+      await clearDraftSessions(user.chat_id)
       await sendMessage(chatId, T.revoked(who))
     }
   }
@@ -2137,6 +2452,7 @@ export function createEngine({
     }
     if (allow) {
       await store.setAllowed(user.chat_id, true)
+      await clearDraftSessions(user.chat_id)
       await sendMessage(chatId, T.allowed(who))
     } else {
       const hasAnything = Number(user.allowed) === 1 || user.role === 'author'
@@ -2145,6 +2461,7 @@ export function createEngine({
         return
       }
       await store.setAllowed(user.chat_id, false)
+      await clearDraftSessions(user.chat_id)
       await sendMessage(chatId, T.denied(who))
     }
   }
@@ -2161,7 +2478,10 @@ export function createEngine({
     switch (command.name) {
       case 'start':
       case 'menu':
-        await sendMessage(chatId, T.welcome(role), { parse_mode: 'HTML', reply_markup: mainMenuKeyboard() })
+        await sendMessage(chatId, T.welcome(role, { name: String(from.first_name || '').trim() }), {
+          parse_mode: 'HTML',
+          reply_markup: mainMenuKeyboard(role),
+        })
         return
       case 'help':
         await sendMessage(chatId, T.help({ role, group: false }), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
@@ -2184,6 +2504,14 @@ export function createEngine({
         return
       case 'export':
         await handleExport(chatId)
+        return
+      case 'newyear':
+        await handleNewyearStart(chatId, userId)
+        return
+      case 'settings':
+      case 'customize':
+        if (!isAdmin) { await sendMessage(chatId, T.adminOnly); return }
+        await handleSettings(chatId, command.args)
         return
       case 'notify':
         await handleNotify(chatId, userId, command.args)
@@ -2239,10 +2567,13 @@ export function createEngine({
   }
 
   /** Обработка команды в личке. Возвращает управление в handlePrivate, который затем убирает саму команду. */
-  async function handlePrivateCommandMessage(command, message, { chatId, userId, from, user, access, whitelisted, session }) {
+  async function handlePrivateCommandMessage(command, message, { chatId, userId, from, user, access, whitelisted, session, newyearSession }) {
     if (command.name === 'contact') {
-      // Команда доступна всем: и тем, кто вне белого списка, и своим.
-      // Текст после команды сразу уходит нам, без отдельного шага ожидания.
+      // «Написать нам» — только для людей вне белого списка. Своим сервис не нужен и не открывается.
+      if (whitelisted) {
+        await sendMessage(chatId, T.contactWhitelistOnly, { parse_mode: 'HTML' })
+        return
+      }
       if (command.args) {
         await submitContact({
           chatId, userId, from, kind: 'text', content: command.args, userMessageId: message.message_id,
@@ -2258,6 +2589,10 @@ export function createEngine({
         await sendMessage(chatId, T.contactCancelled, { parse_mode: 'HTML' })
         return
       }
+      if (newyearSession) {
+        await handleCancelNewyear(chatId)
+        return
+      }
       if (!access.allowed) {
         await sendAccessInfo(chatId, userId)
         return
@@ -2270,16 +2605,27 @@ export function createEngine({
       await sendMessage(chatId, T.contactNeedContent)
       return
     }
+    if (newyearSession) {
+      // Пока ждём текст поздравления, другие команды не выполняем — только /cancel.
+      await sendMessage(chatId, T.newyearNeedText, { parse_mode: 'HTML', reply_markup: newyearCancelKeyboard() })
+      return
+    }
     if (command.name === 'inbox' || command.name === 'message' || command.name === 'reply') {
       // Входящие — только для белого списка бота, независимо от членства в группе:
-      // именно белый список получает рассылку и должен иметь доступ к /inbox и /reply.
+      // именно белый список получает рассылку и может читать входящие.
       if (!whitelisted) {
         if (!access.allowed) await sendAccessInfo(chatId, userId)
         else await sendMessage(chatId, T.whitelistOnly)
         return
       }
-      if (command.name === 'inbox') await handleInbox(chatId, command.args)
-      else if (command.name === 'message') await handleReadContact(chatId, command.args)
+      const canReply = Boolean(adminId) && userId === adminId
+      // Чужим можно только читать: отвечает администратор.
+      if (command.name === 'reply' && !canReply) {
+        await sendMessage(chatId, T.replyAdminOnly)
+        return
+      }
+      if (command.name === 'inbox') await handleInbox(chatId, command.args, { canReply })
+      else if (command.name === 'message') await handleReadContact(chatId, command.args, { canReply })
       else await handleReplyToContact(chatId, command.args)
       return
     }
@@ -2308,11 +2654,22 @@ export function createEngine({
     const access = await resolveAccess(userId, user)
     const whitelisted = isWhitelisted(userId, user)
     const command = parseCommand(message.text)
-    const session = await getActiveContactSession(chatId)
+    let session = await getActiveContactSession(chatId)
+    // «Написать нам» — только для тех, кто вне белого списка: у своих устаревшая сессия снимается.
+    if (session && whitelisted) {
+      await store.clearContactSession(chatId).catch(() => {})
+      session = null
+    }
+    let newyearSession = await getActiveNewyearSession(chatId)
+    // Без доступа черновик поздравления не действует и не должен «ожить» после возврата доступа.
+    if (newyearSession && !access.allowed) {
+      await store.clearNewyearSession(chatId).catch(() => {})
+      newyearSession = null
+    }
 
     if (command) {
       if (!mentionMatches(command.mention)) return
-      await handlePrivateCommandMessage(command, message, { chatId, userId, from, user, access, whitelisted, session })
+      await handlePrivateCommandMessage(command, message, { chatId, userId, from, user, access, whitelisted, session, newyearSession })
       // Служебная команда обработана — убираем её из переписки, чтобы не копились «/start».
       await deletePrivateCommandMessage(chatId, message.message_id)
       return
@@ -2320,6 +2677,10 @@ export function createEngine({
 
     if (session) {
       await handleContactContent(message, { chatId, userId, from })
+      return
+    }
+    if (newyearSession) {
+      await handleNewyearContent(message, { chatId, userId })
       return
     }
     if (!access.allowed) {
@@ -2372,7 +2733,7 @@ export function createEngine({
     const userId = String(from?.id ?? '')
     // Telegram ждёт ответ на callback, иначе кнопка «крутится». Ошибка ответа не критична.
     try { await telegram.call('answerCallbackQuery', { callback_query_id: query.id }) } catch { /* не критично */ }
-    if ((!data.startsWith('contact:') && !data.startsWith('menu:')) || !from || from.is_bot || !chatId) return
+    if ((!data.startsWith('contact:') && !data.startsWith('menu:') && !data.startsWith('newyear:')) || !from || from.is_bot || !chatId) return
     if (query?.message?.chat?.type !== 'private' || chatId !== userId) return
 
     // Кнопка нажата — предыдущий экран (картинка с кнопкой, запрос «Отмена») убирается,
@@ -2385,17 +2746,50 @@ export function createEngine({
       return
     }
     const access = await resolveAccess(userId, user)
+    const whitelisted = isWhitelisted(userId, user)
+    const isAdmin = Boolean(adminId) && userId === adminId
 
     if (data.startsWith('contact:')) {
       const action = data.slice('contact:'.length)
+      if (action === 'cancel') {
+        await store.clearContactSession(chatId).catch(() => {})
+        await sendMessage(chatId, T.contactCancelled, {
+          parse_mode: 'HTML',
+          ...(whitelisted ? { reply_markup: menuBackKeyboard() } : {}),
+        })
+        return
+      }
+      // «Написать нам» — только для чужих; у своих даже старая кнопка не откроет этот режим.
+      if (whitelisted) {
+        await sendMessage(chatId, T.contactWhitelistOnly, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+        return
+      }
       if (action === 'start') {
         await startContactMode(chatId, !access.allowed)
+      }
+      return
+    }
+
+    if (data.startsWith('newyear:')) {
+      if (!access.allowed) {
+        await sendAccessInfo(chatId, userId)
+        return
+      }
+      const action = data.slice('newyear:'.length)
+      if (action === 'start') {
+        await handleNewyearStart(chatId, userId)
         return
       }
       if (action === 'cancel') {
-        await store.clearContactSession(chatId).catch(() => {})
-        await sendMessage(chatId, T.contactCancelled, { parse_mode: 'HTML' })
+        await handleCancelNewyear(chatId)
+        return
       }
+      const pick = /^pick:(\d+)$/u.exec(action)
+      if (pick) {
+        await startNewyearFor(chatId, userId, pick[1])
+        return
+      }
+      await sendMessage(chatId, T.unknownCommand)
       return
     }
 
@@ -2407,7 +2801,10 @@ export function createEngine({
     const action = data.slice('menu:'.length)
     switch (action) {
       case 'home':
-        await sendMessage(chatId, T.welcome(access.role), { parse_mode: 'HTML', reply_markup: mainMenuKeyboard() })
+        await sendMessage(chatId, T.welcome(access.role, { name: String(from.first_name || '').trim() }), {
+          parse_mode: 'HTML',
+          reply_markup: mainMenuKeyboard(access.role),
+        })
         return
       case 'help':
         await sendMessage(chatId, T.help({ role: access.role, group: false }), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
@@ -2424,8 +2821,19 @@ export function createEngine({
       case 'export':
         await handleExport(chatId)
         return
+      case 'newyear':
+        await handleNewyearStart(chatId, userId)
+        return
+      case 'settings':
+        if (!isAdmin) { await sendMessage(chatId, T.adminOnly); return }
+        await handleSettings(chatId, '')
+        return
       case 'contact':
-        await startContactMode(chatId, false)
+        if (whitelisted) {
+          await sendMessage(chatId, T.contactWhitelistOnly, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+        } else {
+          await startContactMode(chatId, !access.allowed)
+        }
         return
       default:
         await sendMessage(chatId, T.unknownCommand)
@@ -2433,6 +2841,7 @@ export function createEngine({
   }
 
   async function handleUpdate(update) {
+    await refreshTexts()
     if (update?.callback_query) {
       try {
         await handleCallbackQuery(update.callback_query)
