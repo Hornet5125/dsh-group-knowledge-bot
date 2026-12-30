@@ -113,8 +113,8 @@ export function parseConfig(env = {}) {
       embeddingDimensions: 1024,
     },
     limits: {
-      perUserPerDay: positiveInt(env.PER_USER_DAILY_LIMIT, 18, 0),
-      globalPerDay: positiveInt(env.GLOBAL_DAILY_LIMIT, 200, 0),
+    perUserPerDay: positiveInt(env.PER_USER_DAILY_LIMIT, 30, 0),
+    globalPerDay: positiveInt(env.GLOBAL_DAILY_LIMIT, 0, 0),
       recentCount,
       resultCount: 3,
       maxFilesPerMaterial: 10,
@@ -332,7 +332,9 @@ export function texts(config, custom = {}) {
           'В режиме белого списка (без GROUP_CHAT_ID) доступ читателя открывает /allow или /grant. В режиме группы читатели проверяются через getChatMember, а /grant и /allow открывают доступ авторам и доверенным людям.',
         )
       }
-      lines.push('', `🤖 ИИ-операций в день: до ${perUser} на человека (общий лимит — ${config.limits.globalPerDay}). Определение намерения, поиск по смыслу и ответы ИИ расходуют этот лимит. Если лимит исчерпан, поиск по словам и выдача файлов продолжают работать.`)
+      const perUserText = perUser > 0 ? `до ${perUser} на человека` : 'без ограничения на человека'
+      const globalText = config.limits.globalPerDay > 0 ? `общий лимит — ${config.limits.globalPerDay}` : 'общего лимита нет'
+      lines.push('', `🤖 ИИ-операций в день: ${perUserText} (${globalText}). Определение намерения, поиск по смыслу и ответы ИИ расходуют этот лимит. Если лимит исчерпан, поиск по словам и выдача файлов продолжают работать.`)
       return lines.join('\n')
     },
 

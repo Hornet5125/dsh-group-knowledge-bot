@@ -37,8 +37,8 @@
   ],
   "vars": {
     "BOT_USERNAME": "po16neurobot",
-    "PER_USER_DAILY_LIMIT": "18",
-    "GLOBAL_DAILY_LIMIT": "200",
+    "PER_USER_DAILY_LIMIT": "30",
+    "GLOBAL_DAILY_LIMIT": "0",
     "RECENT_COUNT": "3"
   }
 }

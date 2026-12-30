@@ -56,3 +56,28 @@ test('engine global limit: another user falls back to keywords and the denied us
   const readerRow = h.sqlite.prepare('SELECT count FROM usage WHERE chat_id = ?').get(String(reader.id))
   assert.equal(Number(readerRow?.count || 0), 0)
 })
+
+test('default limits: 30 AI operations per user and no global cap; /help says so', async () => {
+  const h = makeHarness()
+  assert.equal(h.config.limits.perUserPerDay, 30)
+  assert.equal(h.config.limits.globalPerDay, 0)
+  await h.engine.handleUpdate(privateText('/help', ADMIN))
+  const help = sentTexts(h.telegram, ADMIN_ID).at(-1)
+  assert.match(help, /до 30 на человека/)
+  assert.match(help, /общего лимита нет/)
+})
+
+test('global limit 0 means unlimited: several users spend AI quota without a shared cap', async () => {
+  const h = makeHarness({ env: { PER_USER_DAILY_LIMIT: '10', GLOBAL_DAILY_LIMIT: '0' } })
+  await seedDiffusionNote(h)
+  const reader = await seedUser(h.store, 2001, { first_name: 'Маша', username: 'masha', allowed: 1 })
+  h.vector.queryHandler = () => [{ id: 'm1', score: 0.72 }]
+
+  await h.engine.handleUpdate(privateText('что было про диффузию', ADMIN))
+  await h.engine.handleUpdate(privateText('что было про диффузию', reader))
+
+  assert.equal(h.ai.calls.embed.length, 2, 'общий лимит не мешает второму пользователю')
+  assert.equal(Number(h.sqlite.prepare('SELECT count FROM global_usage').get().count), 2)
+  assert.equal(Number(h.sqlite.prepare('SELECT count FROM usage WHERE chat_id = ?').get(ADMIN_ID).count), 1)
+  assert.equal(Number(h.sqlite.prepare('SELECT count FROM usage WHERE chat_id = ?').get(String(reader.id)).count), 1)
+})
