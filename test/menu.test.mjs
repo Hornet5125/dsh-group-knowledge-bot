@@ -33,9 +33,11 @@ test('/start and /menu show the formatted main menu with section buttons', async
   assert.equal(sent.length, 2)
   assert.equal(sent[1].params.parse_mode, 'HTML')
   assert.deepEqual(menuButtons(sent[1]), ADMIN_MENU)
-  const deleted = callsOf(h.telegram, 'deleteMessage', ADMIN_ID).map(call => call.params.message_id)
-  assert.ok(deleted.includes(902), 'служебная команда /menu удалена')
-  assert.ok(deleted.includes(1), 'прошлое меню заменено новым')
+  assert.deepEqual(
+    callsOf(h.telegram, 'deleteMessage', ADMIN_ID).map(call => call.params.message_id),
+    [],
+    'меню и команда остаются в чате, пока окно из 10 сообщений не переполнено',
+  )
 })
 
 test('menu:help opens the section instead of reopening the menu, with a back button only on the last part', async () => {
@@ -55,10 +57,7 @@ test('menu:help opens the section instead of reopening the menu, with a back but
     assert.equal(part.params.reply_markup, undefined, 'клавиатура не дублируется на первой части длинной справки')
   }
   assert.deepEqual(menuButtons(helpParts.at(-1)), ['menu:home'])
-  assert.ok(
-    callsOf(h.telegram, 'deleteMessage', ADMIN_ID).some(call => call.params.message_id === 1),
-    'меню заменено справкой',
-  )
+  assert.equal(callsOf(h.telegram, 'deleteMessage', ADMIN_ID).length, 0, 'меню и справка остаются до переполнения окна')
 
   await h.engine.handleUpdate(callbackQuery(ADMIN, 'menu:home', { id: 'cb-home', messageId: 2 }))
   const home = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)
@@ -123,10 +122,7 @@ test('menu:contact is closed for whitelisted users; menu:settings opens admin se
   assert.equal(last.params.parse_mode, 'HTML')
   assert.match(last.params.text, /только для тех, кто вне белого списка/)
   assert.deepEqual(menuButtons(last), ['menu:home'])
-  assert.ok(
-    callsOf(h.telegram, 'deleteMessage', ADMIN_ID).some(call => call.params.message_id === 1),
-    'меню заменено пояснением',
-  )
+  assert.equal(callsOf(h.telegram, 'deleteMessage', ADMIN_ID).length, 0, 'меню и пояснение остаются до переполнения окна')
 
   await h.engine.handleUpdate(callbackQuery(ADMIN, 'menu:settings', { id: 'cb-settings', messageId: 2 }))
   last = callsOf(h.telegram, 'sendMessage', ADMIN_ID).at(-1)

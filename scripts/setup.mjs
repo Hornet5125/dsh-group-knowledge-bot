@@ -11,6 +11,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  ADMIN_PRIVATE_COMMANDS,
+  GROUP_COMMANDS,
+  PUBLIC_PRIVATE_COMMANDS,
+} from '../src/commands.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -57,47 +62,26 @@ async function call(method, params = {}) {
 
 const me = await call('getMe')
 
-const privateCommands = [
-  { command: 'start', description: '🏠 Приветствие и меню' },
-  { command: 'menu', description: '🧭 Открыть меню разделов' },
-  { command: 'help', description: '❓ Все команды и права' },
-  { command: 'recent', description: '📚 Последние материалы' },
-  { command: 'dates', description: '📅 Зачёты, экзамены и дедлайны' },
-  { command: 'files', description: '🗂 Листинг всех файлов' },
-  { command: 'export', description: '🗜 Скачать архив ZIP' },
-  { command: 'newyear', description: '🎄 Анонимно поздравить с Новым годом' },
-  { command: 'add', description: '➕ Добавить заметку или ссылку (авторы)' },
-  { command: 'notify', description: '🔔 Уведомления о новинках: on / off' },
-  // «Написать нам» нужно людям вне белого списка; своим бот пояснит, что сервис только для чужих.
-  { command: 'contact', description: '✉️ Написать нам (для тех, кто вне белого списка)' },
-  { command: 'inbox', description: '📥 Входящие сообщения (только чтение)' },
-]
-await call('setMyCommands', { commands: privateCommands })
-// Администратору в его личном чате с ботом показываем ещё команды ответа и настроек.
+// Общее меню для всех, кто не в белом списке: только start, donate и help.
+await call('setMyCommands', { commands: PUBLIC_PRIVATE_COMMANDS })
+// Своим людям воркер ставит персональное меню (setMyCommands в scope chat) при первом же действии
+// и сразу после /allow или /grant. Администратору ставим его здесь, чтобы меню было полным сразу.
 if (vars.ADMIN_ID && /^\d+$/u.test(String(vars.ADMIN_ID).trim())) {
   try {
     await call('setMyCommands', {
       scope: { type: 'chat', chat_id: Number(String(vars.ADMIN_ID).trim()) },
-      commands: [
-        ...privateCommands,
-        { command: 'message', description: '📨 Прочитать входящее по номеру' },
-        { command: 'reply', description: '💬 Ответить на входящее' },
-        { command: 'settings', description: '⚙️ Настройки оформления и текстов' },
-      ],
+      commands: ADMIN_PRIVATE_COMMANDS,
     })
   } catch (error) {
     // Если администратор ещё не открывал чат с ботом, персональное меню не поставить — не критично.
     console.warn(`Команды администратора не установлены: ${error?.message || error}`)
   }
 }
+// Если среди своих есть не-администраторы, их персональные меню (полный набор MEMBER_PRIVATE_COMMANDS)
+// обновятся при следующем действии в боте; общее меню для остальных уже ограничено тремя командами.
 await call('setMyCommands', {
   scope: { type: 'all_group_chats' },
-  commands: [
-    { command: 'pull', description: '🔍 Найти и прислать материал' },
-    { command: 'recent', description: '📚 Последние материалы' },
-    { command: 'dates', description: '📅 Ближайшие зачёты и дедлайны' },
-    { command: 'help', description: '❓ Справка по командам в группе' },
-  ],
+  commands: GROUP_COMMANDS,
 })
 // Краткое и полное описание показываются в профиле бота до нажатия «Start».
 await call('setMyDescription', {

@@ -2,6 +2,12 @@
 import { escapeHtml, sanitizeTelegramHtml } from './text.mjs'
 import { BOT_SETTINGS, BOT_SETTING_KEYS, DEFAULT_BOT_TITLE } from './settings.mjs'
 
+/** Ссылки для /donate: те же, что в публичном боте @neurobotinokbot. */
+export const DONATE_LINKS = [
+  { name: 'Tribute', url: 'https://t.me/tribute/app?startapp=dXLb' },
+  { name: 'DonationAlerts', url: 'https://www.donationalerts.com/r/hornet5125' },
+]
+
 /** Модели проверены на бесплатном Workers AI; при отказе пробуем следующую. */
 export const DEFAULT_AI_MODELS = [
   // Llama отвечает быстро и стабильно отдаёт готовый JSON.
@@ -121,6 +127,9 @@ export function parseConfig(env = {}) {
       // Сколько последних сообщений диалога хранить и передавать модели.
       // Это жёсткий предел: старые сообщения удаляются при каждой записи и по cron.
       maxChatHistory: 10,
+      // Сколько последних сообщений (входящих и ответов бота) оставлять в личном чате Telegram.
+      // Всё, что старше окна, бот удаляет при следующем действии.
+      maxPrivateChatMessages: 10,
       chatMaxTokens: 600,
       contactDailyLimit: positiveInt(env.CONTACT_DAILY_LIMIT, 10, 1),
       contactTtlMs: Math.max(1, positiveInt(env.CONTACT_TTL_MINUTES, 30, 1)) * 60 * 1000,
@@ -165,6 +174,7 @@ const BASE_COMMANDS = [
   '<code>/files</code> — листинг всех файлов: теги, назначение, даты',
   '<code>/export</code> — скачать всю базу одним ZIP-архивом',
   '<code>/newyear</code> — анонимно поздравить с Новым годом',
+  '<code>/donate</code> — поддержать автора (добровольно)',
   '<code>/notify on</code> — включить уведомления о новинках',
   '<code>/notify off</code> — выключить уведомления',
   '<code>/inbox</code> — сообщения от людей вне белого списка',
@@ -247,7 +257,7 @@ export function texts(config, custom = {}) {
         '',
         '📌 <b>Разделы — на кнопках ниже.</b>',
         '🎄 Анонимные поздравления с Новым годом — /newyear: выбери человека, а он не узнает, кто его поздравил.',
-        'Команды: /recent · /dates · /files · /export · /help.',
+        'Команды: /recent · /dates · /files · /export · /donate · /help.',
       ]
       if (role === 'author' || role === 'admin') {
         lines.push('', '✍️ <b>Ты автор:</b> пришли фото или документ — с подписью материал сохранится сразу; без подписи попрошу описать одним сообщением. Текст, ссылку, дату или время зачёта тоже можно прислать обычным сообщением.')
@@ -385,6 +395,16 @@ export function texts(config, custom = {}) {
     replyAdminOnly: 'Отвечать на входящие может только администратор. Ты можешь их читать: /inbox и /message.',
     contactReplyAdminOnly: 'Ответить на сообщение может администратор.',
     whitelistOnly: 'Входящие сообщения доступны только тем, кто в белом списке бота. Если хочешь их получать — попроси администратора открыть доступ.',
+
+    // ---------- добровольная поддержка автора ----------
+    donate: [
+      '💛 <b>Поддержать автора</b>',
+      '',
+      `Доступные сервисы: ${DONATE_LINKS.map(link => link.name).join(', ')}. Выберите удобный — сумму выберете на его странице.`,
+      '',
+      'Донаты чисто добровольные: бот работает и без них.',
+      'Деньги идут на нужды автора — токены для разработки бота и другие расходы.',
+    ].join('\n'),
 
     // ---------- анонимные поздравления с Новым годом ----------
     newyearPick: ({ limit }) => [

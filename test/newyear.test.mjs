@@ -110,8 +110,8 @@ test('a greeting is delivered anonymously: the sender picks the recipient, the r
     ['newyear:start', 'menu:home'],
     'после отправки можно поздравить ещё или вернуться в меню',
   )
-  // Поздравление — обычное сообщение бота в личке получателя: следующий его шаг очистит чат.
-  assert.equal((await h.store.listBotMessages(String(READER2.id))).length, 1)
+  // Поздравление — обычное сообщение бота в личке получателя: оно учитывается в окне последних 10 сообщений.
+  assert.equal((await h.store.listPrivateMessages(String(READER2.id))).length, 1)
 })
 
 test('a reader can greet the admin; the admin sees the greeting anonymously too', async () => {

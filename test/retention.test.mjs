@@ -78,7 +78,7 @@ test('cleanupExpiredData deletes contact messages at 10 days, expired sessions a
     contactSessionsDeleted: 1,
     newyearSessionsDeleted: 1,
     chatMessagesDeleted: 3,
-    botMessagesDeleted: 0,
+    privateMessagesDeleted: 0,
   })
   assert.equal(await h.store.getContactMessage(oldId), null)
   assert.equal(await h.store.getContactMessage(boundaryId), null, 'ровно через 10 дней сообщение уже удалено')
@@ -126,22 +126,35 @@ test('scheduled cron handler deletes old contact messages and trims chat history
     contactSessionsDeleted: 0,
     newyearSessionsDeleted: 0,
     chatMessagesDeleted: 2,
-    botMessagesDeleted: 0,
+    privateMessagesDeleted: 0,
   })
 })
 
-test('cleanupExpiredData drops bot message tracking records older than 48 hours', async () => {
+test('cleanupExpiredData drops private chat tracking records older than 48 hours', async () => {
   const h = makeHarness()
   const now = h.clock.current.getTime()
-  const insert = h.sqlite.prepare('INSERT INTO private_bot_messages (chat_id, message_id, created_at) VALUES (?, ?, ?)')
+  const insert = h.sqlite.prepare('INSERT INTO private_chat_messages (chat_id, message_id, created_at) VALUES (?, ?, ?)')
   insert.run('777', 1, now - 49 * 60 * 60 * 1000)
   insert.run('777', 2, now - 48 * 60 * 60 * 1000)
   insert.run('777', 3, now - 47 * 60 * 60 * 1000)
 
   const result = await h.store.cleanupExpiredData({ nowMs: now, contactRetentionMs: 10 * DAY_MS, chatKeep: 10 })
-  assert.equal(result.botMessagesDeleted, 2)
-  const ids = h.sqlite.prepare('SELECT message_id FROM private_bot_messages ORDER BY message_id').all().map(row => row.message_id)
+  assert.equal(result.privateMessagesDeleted, 2)
+  const ids = h.sqlite.prepare('SELECT message_id FROM private_chat_messages ORDER BY message_id').all().map(row => row.message_id)
   assert.deepEqual(ids, [3], 'свежая запись остаётся для удаления при следующем действии')
+})
+
+test('cleanupExpiredData survives a missing private_chat_messages table and still trims the AI history', async () => {
+  const h = makeHarness()
+  const now = h.clock.current.getTime()
+  h.sqlite.exec('DROP TABLE private_chat_messages')
+  const insertChat = h.sqlite.prepare('INSERT INTO ai_chat_messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?)')
+  for (let index = 0; index < 12; index++) insertChat.run('no-table-chat', 'user', `m${index}`, now + index)
+
+  const result = await h.store.cleanupExpiredData({ nowMs: now, contactRetentionMs: 10 * DAY_MS, chatKeep: 10 })
+  assert.equal(result.privateMessagesDeleted, 0)
+  assert.equal(result.chatMessagesDeleted, 2, 'остальная уборка выполняется, даже если таблицы учёта ещё нет')
+  assert.equal((await h.store.getChatHistory('no-table-chat', 10)).length, 10)
 })
 
 test('scheduled cleanup survives a D1 failure, logs no message text and does not throw', async () => {

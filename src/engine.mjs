@@ -1,5 +1,6 @@
 /** Сценарии бота, не зависящие от Cloudflare. Все внешние сервисы внедряются. */
-import { dayKey, texts } from './config.mjs'
+import { DONATE_LINKS, dayKey, texts } from './config.mjs'
+import { privateCommandsFor } from './commands.mjs'
 import { buildClassifyInput, buildSearchText, fallbackCard } from './ai.mjs'
 import {
   buildFtsQuery, extractFirstUrl, normalizeUrl, queryTerms, sanitizeFileName,
@@ -190,7 +191,7 @@ export function createEngine({
       .filter(id => Number.isInteger(id) && id > 0)
     for (const id of ids) {
       try {
-        await store.rememberBotMessage(String(params.chat_id), id, nowMs())
+        await store.rememberPrivateMessage(String(params.chat_id), id, nowMs())
       } catch { /* учёт сообщений не должен ломать отправку */ }
     }
   }
@@ -237,25 +238,29 @@ export function createEngine({
   }
 
   /**
-   * Удалить из личного чата сообщения бота, отправленные до текущего действия пользователя.
-   * Ошибки Telegram не считаются сбоем: старые сообщения (старше 48 часов) удалить нельзя,
-   * а уже удалённые просто убираются из учёта. Временные ошибки оставляют запись на следующий раз.
+   * Оставить в личном чате только последние keep сообщений (входящие и ответы бота).
+   * Удаляем самое старое сверх окна. Ошибки Telegram не считаются сбоем: сообщения
+   * старше 48 часов удалить нельзя, а уже удалённые просто убираются из учёта.
+   * Временные ошибки оставляют запись на следующий раз.
    */
-  async function purgeBotMessages(chatId) {
-    if (typeof store.listBotMessages !== 'function' || typeof store.forgetBotMessages !== 'function') {
+  async function trimPrivateChat(chatId, keep = 10) {
+    if (typeof store.listPrivateMessages !== 'function' || typeof store.forgetPrivateMessages !== 'function') {
       return { deleted: 0, failed: 0 }
     }
+    const limit = Math.max(1, Number(keep) || 10)
     let rows
     try {
-      rows = await store.listBotMessages(chatId)
+      rows = await store.listPrivateMessages(chatId)
     } catch {
       return { deleted: 0, failed: 0 }
     }
-    if (!rows.length) return { deleted: 0, failed: 0 }
+    const excess = rows.length - limit
+    if (excess <= 0) return { deleted: 0, failed: 0 }
+    const toDelete = rows.slice(0, excess)
 
     const done = []
     let deleted = 0
-    for (const row of rows) {
+    for (const row of toDelete) {
       try {
         await telegram.call('deleteMessage', { chat_id: Number(chatId), message_id: row.message_id })
         done.push(row.message_id)
@@ -270,21 +275,27 @@ export function createEngine({
       }
     }
     if (done.length) {
-      try { await store.forgetBotMessages(chatId, done) } catch { /* не критично */ }
+      try { await store.forgetPrivateMessages(chatId, done) } catch { /* не критично */ }
     }
-    if (deleted > 0) info('private chat cleaned', { chatId, deleted })
-    return { deleted, failed: rows.length - done.length }
+    if (deleted > 0) info('private chat trimmed', { chatId, deleted, kept: rows.length - excess })
+    return { deleted, failed: toDelete.length - done.length }
   }
 
-  /** Служебная команда пользователя в личке после обработки удаляется, чтобы не копиться. */
-  async function deletePrivateCommandMessage(chatId, messageId) {
-    const id = Number(messageId)
-    if (!Number.isInteger(id) || id <= 0) return false
+  /**
+   * Обновить меню команд в личном чате под текущий доступ к архиву.
+   * С доступом — полный набор (админу с админскими командами), без доступа — start, donate, help.
+   */
+  async function syncPrivateCommands(chatId, { authorized = false, isAdmin = false } = {}) {
+    if (!isPrivateChatId(chatId)) return
     try {
-      await telegram.call('deleteMessage', { chat_id: Number(chatId), message_id: id })
-      return true
+      // Всегда задаём меню явно: для чужака — start, donate, help; для своих — полный набор.
+      // Так меню не зависит от того, запускали ли setup.mjs после деплоя и что стоит по умолчанию.
+      await telegram.call('setMyCommands', {
+        scope: { type: 'chat', chat_id: Number(chatId) },
+        commands: privateCommandsFor({ authorized, isAdmin }),
+      })
     } catch {
-      return false
+      // Меню команд не критично для ответа: доступ всё равно проверяется в обработчиках.
     }
   }
 
@@ -2402,6 +2413,17 @@ export function createEngine({
     await store.clearNewyearSession(chatId).catch(() => {})
   }
 
+  /** Пересчитать доступ и обновить меню команд пользователя после смены роли или белого списка. */
+  async function refreshUserMenu(userId) {
+    let row = null
+    try { row = await store.getUser(userId) } catch { row = null }
+    const access = await resolveAccess(String(userId), row)
+    await syncPrivateCommands(userId, {
+      authorized: access.allowed,
+      isAdmin: Boolean(adminId) && String(userId) === adminId,
+    })
+  }
+
   async function handleGrant(chatId, args, grant) {
     const target = parseTarget(args)
     if (!target) {
@@ -2422,6 +2444,7 @@ export function createEngine({
     if (grant) {
       await store.setAuthor(user.chat_id, true)
       await clearDraftSessions(user.chat_id)
+      await refreshUserMenu(user.chat_id)
       await sendMessage(chatId, T.granted(who))
     } else {
       if (user.role !== 'author') {
@@ -2430,6 +2453,7 @@ export function createEngine({
       }
       await store.setAuthor(user.chat_id, false)
       await clearDraftSessions(user.chat_id)
+      await refreshUserMenu(user.chat_id)
       await sendMessage(chatId, T.revoked(who))
     }
   }
@@ -2453,6 +2477,7 @@ export function createEngine({
     if (allow) {
       await store.setAllowed(user.chat_id, true)
       await clearDraftSessions(user.chat_id)
+      await refreshUserMenu(user.chat_id)
       await sendMessage(chatId, T.allowed(who))
     } else {
       const hasAnything = Number(user.allowed) === 1 || user.role === 'author'
@@ -2462,6 +2487,7 @@ export function createEngine({
       }
       await store.setAllowed(user.chat_id, false)
       await clearDraftSessions(user.chat_id)
+      await refreshUserMenu(user.chat_id)
       await sendMessage(chatId, T.denied(who))
     }
   }
@@ -2566,8 +2592,19 @@ export function createEngine({
     }
   }
 
-  /** Обработка команды в личке. Возвращает управление в handlePrivate, который затем убирает саму команду. */
+  /** Обработка команды в личке: доступ, черновики, «Написать нам», донат и обычные команды. */
   async function handlePrivateCommandMessage(command, message, { chatId, userId, from, user, access, whitelisted, session, newyearSession }) {
+    if (command.name === 'donate') {
+      // Донат доступен всем, включая людей вне белого списка.
+      const links = DONATE_LINKS.filter(link => /^https:\/\//u.test(String(link?.url || '')))
+      await sendMessage(chatId, T.donate, {
+        parse_mode: 'HTML',
+        ...(links.length
+          ? { reply_markup: { inline_keyboard: links.map(link => [{ text: `💛 ${link.name}`, url: link.url }]) } }
+          : {}),
+      })
+      return
+    }
     if (command.name === 'contact') {
       // «Написать нам» — только для людей вне белого списка. Своим сервис не нужен и не открывается.
       if (whitelisted) {
@@ -2642,8 +2679,8 @@ export function createEngine({
     const chatId = String(message.chat.id)
     const userId = String(message.from.id)
     const from = message.from
-    // Чистое меню: перед новым действием убираем прошлые сообщения бота из этого личного чата.
-    await purgeBotMessages(chatId)
+    // Учитываем входящее сообщение, чтобы окно последних 10 включало и вопросы пользователя.
+    try { await store.rememberPrivateMessage(chatId, message.message_id, nowMs()) } catch { /* не критично */ }
     let user
     try {
       user = await store.ensureUser(userId, from, nowMs())
@@ -2653,6 +2690,7 @@ export function createEngine({
     }
     const access = await resolveAccess(userId, user)
     const whitelisted = isWhitelisted(userId, user)
+    await syncPrivateCommands(chatId, { authorized: access.allowed, isAdmin: Boolean(adminId) && userId === adminId })
     const command = parseCommand(message.text)
     let session = await getActiveContactSession(chatId)
     // «Написать нам» — только для тех, кто вне белого списка: у своих устаревшая сессия снимается.
@@ -2670,8 +2708,6 @@ export function createEngine({
     if (command) {
       if (!mentionMatches(command.mention)) return
       await handlePrivateCommandMessage(command, message, { chatId, userId, from, user, access, whitelisted, session, newyearSession })
-      // Служебная команда обработана — убираем её из переписки, чтобы не копились «/start».
-      await deletePrivateCommandMessage(chatId, message.message_id)
       return
     }
 
@@ -2736,9 +2772,6 @@ export function createEngine({
     if ((!data.startsWith('contact:') && !data.startsWith('menu:') && !data.startsWith('newyear:')) || !from || from.is_bot || !chatId) return
     if (query?.message?.chat?.type !== 'private' || chatId !== userId) return
 
-    // Кнопка нажата — предыдущий экран (картинка с кнопкой, запрос «Отмена») убирается,
-    // вместо него появляется следующий. Так меню не размножается в переписке.
-    await purgeBotMessages(chatId)
     let user
     try {
       user = await store.ensureUser(userId, from, nowMs())
@@ -2748,6 +2781,7 @@ export function createEngine({
     const access = await resolveAccess(userId, user)
     const whitelisted = isWhitelisted(userId, user)
     const isAdmin = Boolean(adminId) && userId === adminId
+    await syncPrivateCommands(chatId, { authorized: access.allowed, isAdmin })
 
     if (data.startsWith('contact:')) {
       const action = data.slice('contact:'.length)
@@ -2843,10 +2877,16 @@ export function createEngine({
   async function handleUpdate(update) {
     await refreshTexts()
     if (update?.callback_query) {
+      const query = update.callback_query
       try {
-        await handleCallbackQuery(update.callback_query)
+        await handleCallbackQuery(query)
       } catch {
         warn('callback handling failed', {})
+      } finally {
+        const chat = query?.message?.chat
+        if (chat?.type === 'private' && chat.id) {
+          try { await trimPrivateChat(String(chat.id), L.maxPrivateChatMessages) } catch { /* не критично */ }
+        }
       }
       return
     }
@@ -2860,6 +2900,10 @@ export function createEngine({
       warn('update handling failed', { chatId: message.chat.id })
       if (message.chat.type === 'private') {
         try { await sendMessage(String(message.chat.id), T.searchFailed) } catch { /* пользователь недоступен */ }
+      }
+    } finally {
+      if (message.chat.type === 'private') {
+        try { await trimPrivateChat(String(message.chat.id), L.maxPrivateChatMessages) } catch { /* не критично */ }
       }
     }
   }

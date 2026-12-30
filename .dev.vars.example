@@ -23,3 +23,5 @@ ADMIN_ID=
 # NEWYEAR_TTL_MINUTES=30
 # Необязательно: максимальный размер ZIP-архива для /export в мегабайтах (по умолчанию 40, не больше 45).
 # EXPORT_MAX_MB=40
+# Ссылки для /donate (Tribute и DonationAlerts) задаются в src/config.mjs (DONATE_LINKS);
+# отдельных переменных окружения для доната нет.

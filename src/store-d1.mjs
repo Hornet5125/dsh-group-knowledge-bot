@@ -746,34 +746,35 @@ export function createStore({ db, bucket, kv = null }) {
     await run('DELETE FROM ai_chat_messages WHERE chat_id = ?', String(chatId))
   }
 
-  // ---------- сообщения бота в личных чатах (чистое меню вместо стопки старых) ----------
-  /** Запомнить исходящее сообщение бота в личном чате, чтобы удалить его при следующем действии. */
-  async function rememberBotMessage(chatId, messageId, createdAt = Date.now()) {
+  // ---------- окно последних сообщений в личных чатах ----------
+  /** Запомнить сообщение (входящее или исходящее) в личном чате, чтобы потом убрать самое старое. */
+  async function rememberPrivateMessage(chatId, messageId, createdAt = Date.now()) {
     const id = Number(messageId)
     if (!chatId || !Number.isInteger(id) || id <= 0) return false
     await run(
-      'INSERT OR REPLACE INTO private_bot_messages (chat_id, message_id, created_at) VALUES (?, ?, ?)',
+      // Повторная доставка того же сообщения не должна переставлять его в конец окна.
+      'INSERT OR IGNORE INTO private_chat_messages (chat_id, message_id, created_at) VALUES (?, ?, ?)',
       String(chatId), id, Number(createdAt) || Date.now(),
     )
     return true
   }
 
-  /** Последние записанные сообщения бота в этом чате (для удаления из Telegram). */
-  async function listBotMessages(chatId, limit = 200) {
+  /** Записанные сообщения этого личного чата в порядке отправки (старые → новые). */
+  async function listPrivateMessages(chatId, limit = 200) {
     const rows = await all(
-      'SELECT message_id, created_at FROM private_bot_messages WHERE chat_id = ? ORDER BY message_id LIMIT ?',
+      'SELECT message_id, created_at FROM private_chat_messages WHERE chat_id = ? ORDER BY rowid LIMIT ?',
       String(chatId), Math.max(1, Math.min(200, Number(limit) || 200)),
     )
     return rows.map(row => ({ message_id: Number(row.message_id), created_at: Number(row.created_at) }))
   }
 
   /** Убрать из учёта уже удалённые или окончательно неудаляемые сообщения. */
-  async function forgetBotMessages(chatId, messageIds = []) {
+  async function forgetPrivateMessages(chatId, messageIds = []) {
     const ids = messageIds.map(Number).filter(id => Number.isInteger(id) && id > 0)
     if (!ids.length) return 0
     const placeholders = ids.map(() => '?').join(', ')
     const result = await run(
-      `DELETE FROM private_bot_messages WHERE chat_id = ? AND message_id IN (${placeholders})`,
+      `DELETE FROM private_chat_messages WHERE chat_id = ? AND message_id IN (${placeholders})`,
       String(chatId), ...ids,
     )
     return changes(result)
@@ -800,10 +801,17 @@ export function createStore({ db, bucket, kv = null }) {
     const contactMessagesDeleted = await purgeExpiredContacts({ nowMs: now, contactRetentionMs })
     const sessions = await run('DELETE FROM contact_sessions WHERE expires_at <= ?', now)
     const newyearSessions = await run('DELETE FROM newyear_sessions WHERE expires_at <= ?', now)
-    const botMessages = await run(
-      'DELETE FROM private_bot_messages WHERE created_at <= ?',
-      now - BOT_MESSAGE_TRACKING_MS,
-    )
+    let privateMessagesDeleted = 0
+    try {
+      const privateMessages = await run(
+        'DELETE FROM private_chat_messages WHERE created_at <= ?',
+        now - BOT_MESSAGE_TRACKING_MS,
+      )
+      privateMessagesDeleted = changes(privateMessages)
+    } catch {
+      // Таблицы ещё нет (деплой до миграции 0007) — не мешаем остальной уборке.
+      privateMessagesDeleted = 0
+    }
     const chat = await run(
       `DELETE FROM ai_chat_messages
        WHERE id IN (
@@ -819,7 +827,7 @@ export function createStore({ db, bucket, kv = null }) {
       contactSessionsDeleted: changes(sessions),
       newyearSessionsDeleted: changes(newyearSessions),
       chatMessagesDeleted: changes(chat),
-      botMessagesDeleted: changes(botMessages),
+      privateMessagesDeleted,
     }
   }
 
@@ -851,7 +859,7 @@ export function createStore({ db, bucket, kv = null }) {
     // short chat memory
     addChatMessage, getChatHistory, clearChatHistory,
     // сообщения бота в личных чатах
-    rememberBotMessage, listBotMessages, forgetBotMessages,
+    rememberPrivateMessage, listPrivateMessages, forgetPrivateMessages,
     // contact retention (lazy + scheduled cleanup)
     purgeExpiredContacts,
     // scheduled cleanup
