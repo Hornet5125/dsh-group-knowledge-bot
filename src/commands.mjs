@@ -22,6 +22,7 @@ export const MEMBER_PRIVATE_COMMANDS = [
   { command: 'dates', description: '📅 Зачёты, экзамены и дедлайны' },
   { command: 'files', description: '🗂 Папки и файлы текущего семестра' },
   { command: 'export', description: '🗜 Скачать ZIP текущего семестра' },
+  { command: 'games', description: '🎮 Игры и рейтинг (мини-приложение)' },
   { command: 'add', description: '➕ Добавить заметку или ссылку (авторы)' },
   { command: 'newyear', description: '🎄 Анонимно поздравить с Новым годом' },
   { command: 'notify', description: '🔔 Уведомления о новинках: on / off' },
@@ -47,8 +48,14 @@ export const GROUP_COMMANDS = [
   { command: 'help', description: '❓ Справка по командам в группе' },
 ]
 
-/** Команды для личного чата: с доступом к архиву — полный набор, без доступа — общий. */
-export function privateCommandsFor({ authorized = false, isAdmin = false } = {}) {
+/**
+ * Команды для личного чата: с доступом к архиву — набор своих, без доступа — общий.
+ * /games показываем только белому списку (админ, авторы, allowed=1): доступ «по группе»
+ * открывает архив, но не игры и рейтинг.
+ */
+export function privateCommandsFor({ authorized = false, isAdmin = false, whitelisted = false } = {}) {
   if (!authorized) return PUBLIC_PRIVATE_COMMANDS
-  return isAdmin ? ADMIN_PRIVATE_COMMANDS : MEMBER_PRIVATE_COMMANDS
+  const commands = isAdmin ? ADMIN_PRIVATE_COMMANDS : MEMBER_PRIVATE_COMMANDS
+  if (isAdmin || whitelisted) return commands
+  return commands.filter(item => item.command !== 'games')
 }

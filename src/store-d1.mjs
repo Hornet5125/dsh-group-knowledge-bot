@@ -822,6 +822,158 @@ export function createStore({ db, bucket, kv = null }) {
     return changes(result)
   }
 
+  // ---------- игры Mini App ----------
+  // Одноразовый пропуск попытки: выдаётся на /start, гасится при первой попытке
+  // отправить результат. Так один и тот же результат нельзя засчитать дважды.
+  async function createGameRun({ id, chatId, game, startedAt, expiresAt }) {
+    await run(
+      'INSERT INTO game_runs (id, chat_id, game, started_at, expires_at, used) VALUES (?, ?, ?, ?, ?, 0)',
+      String(id), String(chatId), String(game), Number(startedAt), Number(expiresAt),
+    )
+    return { id: String(id), chatId: String(chatId), game: String(game), startedAt: Number(startedAt), expiresAt: Number(expiresAt) }
+  }
+
+  async function consumeGameRun({ id, chatId, game, nowMs = Date.now() } = {}) {
+    const runId = String(id || '')
+    if (!runId) return { ok: false, reason: 'missing' }
+    const row = await first('SELECT * FROM game_runs WHERE id = ?', runId)
+    if (!row) return { ok: false, reason: 'missing' }
+    if (String(row.chat_id) !== String(chatId) || String(row.game) !== String(game)) {
+      return { ok: false, reason: 'mismatch' }
+    }
+    if (Number(row.used) === 1) return { ok: false, reason: 'used' }
+    if (Number(row.expires_at) <= Number(nowMs)) return { ok: false, reason: 'expired' }
+    const info = await run('UPDATE game_runs SET used = 1 WHERE id = ? AND used = 0', runId)
+    if (!changes(info)) return { ok: false, reason: 'used' }
+    return {
+      ok: true,
+      run: {
+        id: String(row.id),
+        chatId: String(row.chat_id),
+        game: String(row.game),
+        startedAt: Number(row.started_at),
+        expiresAt: Number(row.expires_at),
+      },
+    }
+  }
+
+  /**
+   * Вернуть попытку, если после её погашения не удалось записать счёт.
+   * Такой сбой не должен превращать повтор в «run_used» и терять честный результат.
+   */
+  async function releaseGameRun({ id, chatId, game } = {}) {
+    const runId = String(id || '')
+    if (!runId) return false
+    const info = await run(
+      'UPDATE game_runs SET used = 0 WHERE id = ? AND chat_id = ? AND game = ? AND used = 1',
+      runId, String(chatId), String(game),
+    )
+    return changes(info) > 0
+  }
+
+  /** Личный рекорд только растёт; каждая попытка увеличивает счётчик игр. */
+  async function saveGameScore({ chatId, game, score, nowMs = Date.now() } = {}) {
+    const id = String(chatId)
+    const key = String(game)
+    const points = Math.max(0, Math.trunc(Number(score) || 0))
+    const at = Number(nowMs) || Date.now()
+    // Один атомарный UPSERT с RETURNING: при одновременных отправках не читаем устаревшее
+    // previous и получаем итоговые best/plays именно этой записи.
+    const row = await first(
+      `INSERT INTO game_scores (chat_id, game, best_score, best_at, last_score, plays, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?)
+       ON CONFLICT(chat_id, game) DO UPDATE SET
+         best_score = MAX(game_scores.best_score, excluded.best_score),
+         best_at = CASE WHEN excluded.best_score > game_scores.best_score THEN excluded.best_at ELSE game_scores.best_at END,
+         last_score = excluded.last_score,
+         plays = game_scores.plays + 1,
+         updated_at = excluded.updated_at
+       RETURNING best_score, best_at, last_score, plays`,
+      id, key, points, at, points, at,
+    )
+    if (!row) throw new Error('game score was not saved')
+    const best = Number(row.best_score)
+    const bestAt = Number(row.best_at)
+    // Нулевая попытка — не рекорд. При новом рекорде best_at становится временем этой записи;
+    // при равенстве рекорда дата остаётся прежней.
+    const improved = points > 0 && best === points && bestAt === at
+    return {
+      score: points,
+      best,
+      bestAt,
+      improved,
+      plays: Number(row.plays),
+      lastScore: points,
+    }
+  }
+
+  /**
+   * Рейтинг игры среди текущего белого списка: администратор (по id), авторы и allowed=1.
+   * Записи людей вне белого списка не показываются и не участвуют в подсчёте мест.
+   */
+  async function getGameLeaderboard({ game, viewerId = '', adminId = '', limit = 20 } = {}) {
+    const key = String(game)
+    const admin = String(adminId || '')
+    const viewer = String(viewerId || '')
+    const safeLimit = Math.max(1, Math.min(50, Number(limit) || 20))
+    const rows = await all(
+      `SELECT s.chat_id, s.best_score, s.best_at, s.last_score, s.plays,
+              COALESCE(u.first_name, '') AS first_name, COALESCE(u.username, '') AS username
+       FROM game_scores s
+       LEFT JOIN users u ON u.chat_id = s.chat_id
+       WHERE s.game = ? AND s.best_score > 0
+         AND (s.chat_id = ? OR u.allowed = 1 OR u.role = 'author')
+       ORDER BY s.best_score DESC, s.best_at ASC, s.chat_id ASC
+       LIMIT ?`,
+      key, admin, safeLimit,
+    )
+    const entries = rows.map((row, index) => {
+      const username = String(row.username || '')
+      return {
+        rank: index + 1,
+        name: String(row.first_name || '').trim() || (username ? `@${username}` : 'Игрок'),
+        username,
+        best: Number(row.best_score),
+        bestAt: Number(row.best_at),
+        isMe: Boolean(viewer) && String(row.chat_id) === viewer,
+      }
+    })
+
+    let me = null
+    if (viewer) {
+      const mine = await first(
+        `SELECT s.best_score, s.best_at, s.last_score, s.plays
+         FROM game_scores s
+         LEFT JOIN users u ON u.chat_id = s.chat_id
+         WHERE s.chat_id = ? AND s.game = ?
+           AND (s.chat_id = ? OR u.allowed = 1 OR u.role = 'author')`,
+        viewer, key, admin,
+      )
+      if (mine) {
+        let rank = null
+        const best = Number(mine.best_score)
+        if (best > 0) {
+          const ahead = await first(
+            `SELECT COUNT(*) AS n
+             FROM game_scores s
+             LEFT JOIN users u ON u.chat_id = s.chat_id
+             WHERE s.game = ? AND s.best_score > 0
+               AND (s.chat_id = ? OR u.allowed = 1 OR u.role = 'author')
+               AND (
+                 s.best_score > ?
+                 OR (s.best_score = ? AND s.best_at < ?)
+                 OR (s.best_score = ? AND s.best_at = ? AND s.chat_id < ?)
+               )`,
+            key, admin, best, best, Number(mine.best_at), best, Number(mine.best_at), viewer,
+          )
+          rank = Number(ahead?.n || 0) + 1
+        }
+        me = { best, rank, plays: Number(mine.plays), lastScore: Number(mine.last_score) }
+      }
+    }
+    return { entries, me }
+  }
+
   /**
    * Плановая уборка служебных данных:
    * - входящие «Написать нам» старше срока хранения (по умолчанию 10 дней);
@@ -856,12 +1008,21 @@ export function createStore({ db, bucket, kv = null }) {
        )`,
       keep,
     )
+    let gameRunsDeleted = 0
+    try {
+      const gameRuns = await run('DELETE FROM game_runs WHERE expires_at <= ?', now)
+      gameRunsDeleted = changes(gameRuns)
+    } catch {
+      // Таблицы ещё нет (деплой до миграции 0011) — не мешаем остальной уборке.
+      gameRunsDeleted = 0
+    }
     return {
       contactMessagesDeleted,
       contactSessionsDeleted: changes(sessions),
       newyearSessionsDeleted: changes(newyearSessions),
       chatMessagesDeleted: changes(chat),
       privateMessagesDeleted,
+      gameRunsDeleted,
     }
   }
 
@@ -896,6 +1057,8 @@ export function createStore({ db, bucket, kv = null }) {
     rememberPrivateMessage, listPrivateMessages, forgetPrivateMessages,
     // contact retention (lazy + scheduled cleanup)
     purgeExpiredContacts,
+    // игры Mini App
+    createGameRun, consumeGameRun, releaseGameRun, saveGameScore, getGameLeaderboard,
     // scheduled cleanup
     cleanupExpiredData,
   }

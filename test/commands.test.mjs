@@ -18,10 +18,10 @@ const names = commands => commands.map(item => item.command)
 test('public menu is exactly start, donate, help; members get the full set, admin gets extra commands', () => {
   assert.deepEqual(names(PUBLIC_PRIVATE_COMMANDS), ['start', 'donate', 'help'])
   assert.deepEqual(names(MEMBER_PRIVATE_COMMANDS), [
-    'start', 'menu', 'recent', 'dates', 'files', 'export', 'add', 'newyear', 'notify', 'inbox', 'donate', 'help',
+    'start', 'menu', 'recent', 'dates', 'files', 'export', 'games', 'add', 'newyear', 'notify', 'inbox', 'donate', 'help',
   ])
   assert.deepEqual(names(ADMIN_PRIVATE_COMMANDS), [
-    'start', 'menu', 'recent', 'dates', 'files', 'export', 'add', 'newyear', 'notify', 'inbox',
+    'start', 'menu', 'recent', 'dates', 'files', 'export', 'games', 'add', 'newyear', 'notify', 'inbox',
     'message', 'reply', 'settings', 'donate', 'help',
   ])
   assert.equal(names(ADMIN_PRIVATE_COMMANDS).at(-1), 'help', 'справка — последней в любом меню')
@@ -30,8 +30,13 @@ test('public menu is exactly start, donate, help; members get the full set, admi
   assert.deepEqual(names(GROUP_COMMANDS), ['pull', 'recent', 'dates', 'help'])
 
   assert.equal(privateCommandsFor({}), PUBLIC_PRIVATE_COMMANDS)
-  assert.equal(privateCommandsFor({ authorized: true }), MEMBER_PRIVATE_COMMANDS)
-  assert.equal(privateCommandsFor({ authorized: true, isAdmin: true }), ADMIN_PRIVATE_COMMANDS)
+  assert.equal(privateCommandsFor({ authorized: true, whitelisted: true }), MEMBER_PRIVATE_COMMANDS)
+  assert.equal(privateCommandsFor({ authorized: true, isAdmin: true, whitelisted: true }), ADMIN_PRIVATE_COMMANDS)
+  assert.deepEqual(
+    names(privateCommandsFor({ authorized: true })),
+    names(MEMBER_PRIVATE_COMMANDS).filter(name => name !== 'games'),
+    'доступ по группе не показывает команду игр',
+  )
   assert.equal(privateCommandsFor({ isAdmin: true }), PUBLIC_PRIVATE_COMMANDS, 'без доступа админ-меню не выдаётся')
 
   for (const command of [...PUBLIC_PRIVATE_COMMANDS, ...MEMBER_PRIVATE_COMMANDS, ...ADMIN_PRIVATE_COMMANDS]) {
@@ -67,7 +72,7 @@ test('a whitelisted reader gets the member menu and the admin gets the admin men
   assert.equal(readerMenu.params.scope.chat_id, READER.id)
   assert.deepEqual(names(readerMenu.params.commands), names(MEMBER_PRIVATE_COMMANDS))
   assert.deepEqual(names(readerMenu.params.commands), [
-    'start', 'menu', 'recent', 'dates', 'files', 'export', 'add', 'newyear', 'notify', 'inbox', 'donate', 'help',
+    'start', 'menu', 'recent', 'dates', 'files', 'export', 'games', 'add', 'newyear', 'notify', 'inbox', 'donate', 'help',
   ])
 
   await h.engine.handleUpdate(privateText('/start', ADMIN, ADMIN.id, 1203))
@@ -130,7 +135,11 @@ test('in group mode archive access opens the full menu even without the whitelis
   // /deny убирает белый список, но человек всё ещё в группе — доступ и полное меню сохраняются.
   await h.engine.handleUpdate(privateText(`/deny ${READER.id}`, ADMIN, ADMIN.id, 1207))
   menu = callsOf(h.telegram, 'setMyCommands').filter(call => call.params.scope?.chat_id === READER.id).at(-1)
-  assert.deepEqual(names(menu.params.commands), names(MEMBER_PRIVATE_COMMANDS))
+  assert.deepEqual(
+    names(menu.params.commands),
+    names(MEMBER_PRIVATE_COMMANDS).filter(name => name !== 'games'),
+    'после /deny доступ по группе остаётся, но команда игр скрывается — она только для белого списка',
+  )
   assert.equal(callsOf(h.telegram, 'setMyCommands').filter(call => call.params.scope?.chat_id === READER.id).length, 2,
     'пока человек в группе, меню остаётся полным')
 

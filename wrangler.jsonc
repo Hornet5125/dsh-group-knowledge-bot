@@ -37,6 +37,9 @@
   ],
   "vars": {
     "BOT_USERNAME": "po16neurobot",
+    // Публичный адрес воркера: из него собирается кнопка-мини-приложение «Игры» (/games).
+    // Для своего домена укажите его здесь; origin текущего запроса тоже подставляется автоматически.
+    "PUBLIC_URL": "https://dsh-group-knowledge-bot.dsh-public-bot.workers.dev",
     "PER_USER_DAILY_LIMIT": "30",
     "GLOBAL_DAILY_LIMIT": "0",
     "RECENT_COUNT": "3",

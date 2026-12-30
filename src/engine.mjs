@@ -149,6 +149,7 @@ export function createEngine({
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   logger = console,
   fetchImpl = null,
+  publicUrl = '',
 }) {
   if (!telegramClient) throw new Error('telegram is required')
   if (!store) throw new Error('store is required')
@@ -160,6 +161,8 @@ export function createEngine({
   const adminId = String(config.adminId || '')
   const botUsername = String(config.botUsername || '').toLowerCase()
   const groupChatId = String(config.groupChatId || '')
+  // Публичный HTTPS-адрес воркера для кнопки-мини-приложения «Игры».
+  const publicBaseUrl = String(publicUrl || config.publicUrl || '').trim().replace(/\/+$/u, '')
   // Активный семестр: поиск и выдача — только в его пределах, новые материалы — в его папку.
   const activeSemester = config.currentSemester || '3 семестр'
   // Чтение метаданных ссылок (YouTube oEmbed, Open Graph) идёт через fetch;
@@ -298,14 +301,14 @@ export function createEngine({
    * Обновить меню команд в личном чате под текущий доступ к архиву.
    * С доступом — полный набор (админу с админскими командами), без доступа — start, donate, help.
    */
-  async function syncPrivateCommands(chatId, { authorized = false, isAdmin = false } = {}) {
+  async function syncPrivateCommands(chatId, { authorized = false, isAdmin = false, whitelisted = false } = {}) {
     if (!isPrivateChatId(chatId)) return
     try {
       // Всегда задаём меню явно: для чужака — start, donate, help; для своих — полный набор.
       // Так меню не зависит от того, запускали ли setup.mjs после деплоя и что стоит по умолчанию.
       await telegram.call('setMyCommands', {
         scope: { type: 'chat', chat_id: Number(chatId) },
-        commands: privateCommandsFor({ authorized, isAdmin }),
+        commands: privateCommandsFor({ authorized, isAdmin, whitelisted }),
       })
     } catch {
       // Меню команд не критично для ответа: доступ всё равно проверяется в обработчиках.
@@ -378,18 +381,46 @@ export function createEngine({
    * Главное меню в личке: кнопки-разделы вместо длинного списка команд.
    * «Написать нам» сюда не попадает: этот сервис только для людей вне белого списка.
    */
-  function mainMenuKeyboard(role = 'reader') {
+  function mainMenuKeyboard(role = 'reader', { whitelisted = false } = {}) {
     const rows = [
       [{ text: '📚 Последние', callback_data: 'menu:recent' }, { text: '📅 Даты', callback_data: 'menu:dates' }],
       [{ text: '🗂 Файлы и папки', callback_data: 'menu:files' }, { text: '🗜 Экспорт', callback_data: 'menu:export' }],
-      [{ text: '🎄 Поздравить', callback_data: 'menu:newyear' }, { text: '❓ Помощь', callback_data: 'menu:help' }],
     ]
-    if (role === 'admin') rows.push([{ text: '⚙️ Настройки', callback_data: 'menu:settings' }])
+    // Игры — только для белого списка. Людям с доступом «по группе» кнопка не показывается:
+    // рейтинг ведётся именно среди администратора, авторов и явно допущенных читателей.
+    rows.push(whitelisted
+      ? [{ text: '🎮 Игры', callback_data: 'menu:games' }, { text: '🎄 Поздравить', callback_data: 'menu:newyear' }]
+      : [{ text: '🎄 Поздравить', callback_data: 'menu:newyear' }])
+    const last = [{ text: '❓ Помощь', callback_data: 'menu:help' }]
+    if (role === 'admin') last.push({ text: '⚙️ Настройки', callback_data: 'menu:settings' })
+    rows.push(last)
     return { inline_keyboard: rows }
   }
 
   function menuBackKeyboard() {
     return { inline_keyboard: [[{ text: '🏠 В меню', callback_data: 'menu:home' }]] }
+  }
+
+  /** Раздел «Игры»: открывает Mini App. Пускаем только текущий белый список. */
+  async function handleGames(chatId, whitelisted) {
+    if (!whitelisted) {
+      await sendMessage(chatId, T.gamesWhitelistOnly, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+      return
+    }
+    if (!/^https:\/\//u.test(publicBaseUrl)) {
+      warn('games public url is not configured', {})
+      await sendMessage(chatId, T.gamesUnavailable, { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+      return
+    }
+    await sendMessage(chatId, T.gamesIntro, {
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: T.gamesOpenButton, web_app: { url: `${publicBaseUrl}/games` } }],
+          [{ text: '🏠 В меню', callback_data: 'menu:home' }],
+        ],
+      },
+    })
   }
 
   /**
@@ -2655,6 +2686,7 @@ export function createEngine({
     await syncPrivateCommands(userId, {
       authorized: access.allowed,
       isAdmin: Boolean(adminId) && String(userId) === adminId,
+      whitelisted: isWhitelisted(userId, row),
     })
   }
 
@@ -2738,9 +2770,9 @@ export function createEngine({
     switch (command.name) {
       case 'start':
       case 'menu':
-        await sendMessage(chatId, T.welcome(role, { name: String(from.first_name || '').trim() }), {
+        await sendMessage(chatId, T.welcome(role, { name: String(from.first_name || '').trim(), whitelisted: isWhitelisted(userId, user) }), {
           parse_mode: 'HTML',
-          reply_markup: mainMenuKeyboard(role),
+          reply_markup: mainMenuKeyboard(role, { whitelisted: isWhitelisted(userId, user) }),
         })
         return
       case 'help':
@@ -2764,6 +2796,9 @@ export function createEngine({
         return
       case 'export':
         await handleExport(chatId)
+        return
+      case 'games':
+        await handleGames(chatId, isWhitelisted(userId, user))
         return
       case 'newyear':
         await handleNewyearStart(chatId, userId)
@@ -2924,7 +2959,11 @@ export function createEngine({
     }
     const access = await resolveAccess(userId, user)
     const whitelisted = isWhitelisted(userId, user)
-    await syncPrivateCommands(chatId, { authorized: access.allowed, isAdmin: Boolean(adminId) && userId === adminId })
+    await syncPrivateCommands(chatId, {
+      authorized: access.allowed,
+      isAdmin: Boolean(adminId) && userId === adminId,
+      whitelisted,
+    })
     const command = parseCommand(message.text)
     let session = await getActiveContactSession(chatId)
     // «Написать нам» — только для тех, кто вне белого списка: у своих устаревшая сессия снимается.
@@ -3015,7 +3054,7 @@ export function createEngine({
     const access = await resolveAccess(userId, user)
     const whitelisted = isWhitelisted(userId, user)
     const isAdmin = Boolean(adminId) && userId === adminId
-    await syncPrivateCommands(chatId, { authorized: access.allowed, isAdmin })
+    await syncPrivateCommands(chatId, { authorized: access.allowed, isAdmin, whitelisted })
 
     if (data.startsWith('contact:')) {
       const action = data.slice('contact:'.length)
@@ -3100,9 +3139,9 @@ export function createEngine({
     const action = data.slice('menu:'.length)
     switch (action) {
       case 'home':
-        await sendMessage(chatId, T.welcome(access.role, { name: String(from.first_name || '').trim() }), {
+        await sendMessage(chatId, T.welcome(access.role, { name: String(from.first_name || '').trim(), whitelisted }), {
           parse_mode: 'HTML',
-          reply_markup: mainMenuKeyboard(access.role),
+          reply_markup: mainMenuKeyboard(access.role, { whitelisted }),
         })
         return
       case 'help':
@@ -3119,6 +3158,9 @@ export function createEngine({
         return
       case 'export':
         await handleExport(chatId)
+        return
+      case 'games':
+        await handleGames(chatId, whitelisted)
         return
       case 'newyear':
         await handleNewyearStart(chatId, userId)

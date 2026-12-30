@@ -8,7 +8,7 @@ import {
 const ADMIN = person(ADMIN_ID, { first_name: 'Андрей', username: 'andrey' })
 const OUTSIDER = person(4001, { first_name: 'Олег', username: 'oleg' })
 const READER = person(2001, { first_name: 'Маша', username: 'masha' })
-const MENU = ['menu:recent', 'menu:dates', 'menu:files', 'menu:export', 'menu:newyear', 'menu:help']
+const MENU = ['menu:recent', 'menu:dates', 'menu:files', 'menu:export', 'menu:games', 'menu:newyear', 'menu:help']
 const ADMIN_MENU = [...MENU, 'menu:settings']
 
 function menuButtons(message) {

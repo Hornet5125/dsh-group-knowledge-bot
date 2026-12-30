@@ -79,6 +79,7 @@ test('cleanupExpiredData deletes contact messages at 10 days, expired sessions a
     newyearSessionsDeleted: 1,
     chatMessagesDeleted: 3,
     privateMessagesDeleted: 0,
+    gameRunsDeleted: 0,
   })
   assert.equal(await h.store.getContactMessage(oldId), null)
   assert.equal(await h.store.getContactMessage(boundaryId), null, 'ровно через 10 дней сообщение уже удалено')
@@ -127,6 +128,7 @@ test('scheduled cron handler deletes old contact messages and trims chat history
     newyearSessionsDeleted: 0,
     chatMessagesDeleted: 2,
     privateMessagesDeleted: 0,
+    gameRunsDeleted: 0,
   })
 })
 

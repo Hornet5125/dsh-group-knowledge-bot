@@ -10,7 +10,7 @@ const ADMIN = person(ADMIN_ID, { first_name: 'Андрей', username: 'andrey' 
 const OUTSIDER = person(4001, { first_name: 'Олег', username: 'oleg' })
 const READER = person(2001, { first_name: 'Маша', username: 'masha' })
 const MENU_ADMIN = [
-  'menu:recent', 'menu:dates', 'menu:files', 'menu:export', 'menu:newyear', 'menu:help', 'menu:settings',
+  'menu:recent', 'menu:dates', 'menu:files', 'menu:export', 'menu:games', 'menu:newyear', 'menu:help', 'menu:settings',
 ]
 const KEYS = ['title', 'welcome', 'access_denied', 'contact_prompt', 'newyear_intro']
 

@@ -5,12 +5,39 @@ import { createTelegram } from './telegram.mjs'
 import { createStore } from './store-d1.mjs'
 import { createVector } from './vector.mjs'
 import { createEngine as defaultCreateEngine } from './engine.mjs'
+import { createGamesApi } from './games.mjs'
+import { GAME_PAGE_HTML } from './games-page.mjs'
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   })
+}
+
+const GAME_PAGE_HEADERS = {
+  'content-type': 'text/html; charset=utf-8',
+  // Страница небольшая и обновляется вместе с воркером: не даём Telegram/браузеру застрять на старой.
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  // Инлайн-стили/скрипт нужны самодостаточному Mini App; внешний код — только официальный SDK Telegram.
+  'content-security-policy': [
+    "default-src 'none'",
+    "script-src 'unsafe-inline' https://telegram.org",
+    "style-src 'unsafe-inline'",
+    "img-src data: blob:",
+    "connect-src 'self'",
+    "font-src data:",
+    "base-uri 'none'",
+    "form-action 'none'",
+    'frame-ancestors https://web.telegram.org https://*.telegram.org',
+  ].join('; '),
+}
+
+function gamePage() {
+  return new Response(GAME_PAGE_HTML, { status: 200, headers: GAME_PAGE_HEADERS })
 }
 
 /**
@@ -24,6 +51,8 @@ export function createWorker(overrides = {}) {
   const aiFactory = overrides.createAi || createAi
   const vectorFactory = overrides.createVector || createVector
   const engineFactory = overrides.makeEngine || (deps => (overrides.createEngine || defaultCreateEngine)(deps))
+  const gamesApiFactory = overrides.createGamesApi || createGamesApi
+  const now = overrides.now || (() => new Date())
   const logger = overrides.logger || console
 
   return {
@@ -31,6 +60,26 @@ export function createWorker(overrides = {}) {
       const url = new URL(request.url)
       if (request.method === 'GET' && url.pathname === '/') {
         return json({ ok: true, service: 'group-archive-bot' })
+      }
+      if (request.method === 'GET' && (url.pathname === '/games' || url.pathname === '/games/')) {
+        return gamePage()
+      }
+      if (url.pathname === '/api/games' || url.pathname.startsWith('/api/games/')) {
+        try {
+          const config = configParser(env)
+          const store = storeFactory({ db: env.DB, bucket: env.FILES, kv: env.FILES_KV })
+          const api = gamesApiFactory({
+            store,
+            botToken: env.TELEGRAM_BOT_TOKEN || '',
+            adminId: config?.adminId || '',
+            now,
+            logger,
+          })
+          return await api.handle(request)
+        } catch (error) {
+          logger.error('games api setup failed', { error: error?.name || 'Error' })
+          return json({ ok: false, error: 'server_error', message: 'Не удалось обработать запрос. Попробуй ещё раз.' }, 500)
+        }
       }
       if (request.method !== 'POST' || url.pathname !== '/telegram/webhook') {
         return new Response('not found', { status: 404 })
@@ -65,7 +114,7 @@ export function createWorker(overrides = {}) {
         const store = storeFactory({ db: env.DB, bucket: env.FILES, kv: env.FILES_KV })
         const ai = aiFactory({ AI: env.AI, config })
         const vector = vectorFactory(env.VECTORIZE)
-        const engine = engineFactory({ ai, vector, telegram, store, config })
+        const engine = engineFactory({ ai, vector, telegram, store, config, publicUrl: url.origin, now })
         const work = engine.handleUpdate(update).catch(error => {
           // Никаких текстов запросов/описаний и никаких токенов — только тип ошибки.
           logger.error('webhook processing failed', { error: error?.name || 'Error' })

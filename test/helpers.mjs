@@ -304,6 +304,7 @@ export function makeHarness({
   const config = parseConfig({
     ADMIN_ID,
     BOT_USERNAME: 'testbot',
+    PUBLIC_URL: 'https://bot.test',
     ALBUM_DEBOUNCE_MS: '0',
     ...env,
   })

@@ -1,0 +1,1859 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="color-scheme" content="dark light">
+<title>Игры — Дудл Джамп и Флеппи Бёрд</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: #0b1018;
+    --surface: #141c29;
+    --surface2: #1d2839;
+    --text: #f2f6fc;
+    --muted: #93a4bb;
+    --border: rgba(255, 255, 255, .09);
+    --accent: #ffd166;
+    --accent2: #5ee6a8;
+    --pink: #ff6b8b;
+    --shadow: 0 18px 50px rgba(0, 0, 0, .32);
+  }
+  html[data-theme="light"] {
+    --bg: #eef2f9;
+    --surface: #ffffff;
+    --surface2: #eef2f8;
+    --text: #142033;
+    --muted: #5f7089;
+    --border: rgba(20, 32, 51, .10);
+    --shadow: 0 16px 40px rgba(38, 58, 92, .13);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    min-height: 100dvh;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: var(--text);
+    background:
+      radial-gradient(900px 520px at 12% -10%, rgba(56, 102, 168, .30), transparent 62%),
+      radial-gradient(760px 460px at 108% 10%, rgba(111, 71, 143, .22), transparent 62%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .app {
+    width: 100%;
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: calc(14px + env(safe-area-inset-top)) 14px calc(26px + env(safe-area-inset-bottom));
+  }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 2px 2px 14px; }
+  .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .brand-badge {
+    width: 46px; height: 46px; flex: none; display: grid; place-items: center;
+    border-radius: 16px; font-size: 24px;
+    background: linear-gradient(135deg, #ffd166, #ff9645 55%, #ff7a59);
+    box-shadow: 0 10px 24px rgba(255, 150, 69, .28);
+  }
+  .brand h1 { margin: 0; font-size: 23px; line-height: 1.05; letter-spacing: -.02em; }
+  .brand p { margin: 4px 0 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .icon-btn {
+    width: 44px; height: 44px; flex: none; display: grid; place-items: center;
+    border: 1px solid var(--border); border-radius: 14px; background: var(--surface);
+    font-size: 19px; box-shadow: 0 6px 18px rgba(0, 0, 0, .08);
+  }
+  .layout { display: grid; grid-template-columns: minmax(0, 560px) minmax(260px, 1fr); gap: 16px; align-items: start; }
+  .play-column { min-width: 0; }
+  .stage-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 24px;
+    padding: 10px; box-shadow: var(--shadow);
+  }
+  .tabs {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 4px;
+    margin-bottom: 10px; border-radius: 16px; background: var(--surface2);
+  }
+  .tab {
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    min-height: 46px; padding: 7px 6px; border: 0; border-radius: 12px;
+    background: transparent; color: var(--muted); font-size: 13px; font-weight: 700;
+    line-height: 1.15; transition: background .18s ease, color .18s ease, transform .12s ease;
+  }
+  .tab .tab-emoji { font-size: 17px; }
+  .tab[aria-selected="true"] {
+    color: #21180b; background: linear-gradient(135deg, #ffd166, #ffb347);
+    box-shadow: 0 6px 16px rgba(255, 177, 71, .25);
+  }
+  .tab:not([aria-selected="true"]):hover { color: var(--text); background: rgba(255, 255, 255, .05); }
+  .tab:active { transform: scale(.985); }
+  .tab:disabled { opacity: .6; cursor: default; }
+  .stage-wrap {
+    position: relative; width: 100%; aspect-ratio: 2 / 3; border-radius: 17px;
+    overflow: hidden; background: #0b1623; isolation: isolate; touch-action: none;
+  }
+  #game { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .hud {
+    position: absolute; left: 11px; right: 11px; top: 11px; z-index: 3;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; pointer-events: none;
+  }
+  .hud-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .pill {
+    display: inline-flex; align-items: baseline; gap: 5px; padding: 8px 11px;
+    border-radius: 13px; background: rgba(6, 12, 21, .54); border: 1px solid rgba(255, 255, 255, .10);
+    color: #fff; font-size: 12px; line-height: 1; white-space: nowrap;
+    backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px);
+  }
+  .pill small { color: rgba(255, 255, 255, .64); font-size: 10px; font-weight: 600; }
+  .pill b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .pill.best b { color: #ffd166; }
+  .hud-btn {
+    pointer-events: auto; width: 40px; height: 38px; flex: none; display: grid; place-items: center;
+    border-radius: 12px; border: 1px solid rgba(255, 255, 255, .12);
+    background: rgba(6, 12, 21, .54); color: #fff; font-size: 16px;
+    backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px);
+  }
+  .doodle-pad {
+    position: absolute; left: 11px; right: 11px; bottom: 12px; z-index: 3;
+    display: flex; align-items: center; justify-content: space-between; pointer-events: none;
+  }
+  .pad-btn {
+    pointer-events: auto; width: 74px; height: 56px; display: grid; place-items: center;
+    border: 1px solid rgba(255, 255, 255, .15); border-radius: 18px;
+    background: rgba(6, 12, 21, .46); color: #fff; font-size: 25px; font-weight: 800;
+    backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px); touch-action: none; user-select: none;
+    transition: transform .08s ease, background .12s ease;
+  }
+  .pad-btn.active, .pad-btn:active { background: rgba(255, 209, 102, .34); transform: scale(.94); }
+  .overlay {
+    position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center;
+    padding: 16px; background: linear-gradient(180deg, rgba(4, 9, 16, .26), rgba(4, 9, 16, .72));
+    backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px);
+  }
+  .overlay-card {
+    width: min(100%, 336px); max-height: 100%; overflow: auto; text-align: center;
+    padding: 20px 18px 18px; border-radius: 23px; color: #f5f8fc;
+    background: rgba(13, 21, 33, .88); border: 1px solid rgba(255, 255, 255, .13);
+    box-shadow: 0 20px 46px rgba(0, 0, 0, .38);
+  }
+  .overlay-badge { font-size: 38px; line-height: 1; margin-bottom: 7px; filter: drop-shadow(0 6px 12px rgba(0, 0, 0, .25)); }
+  .overlay-title { margin: 0 0 8px; font-size: 23px; line-height: 1.12; letter-spacing: -.02em; }
+  .overlay-text { margin: 0 0 11px; font-size: 13px; line-height: 1.5; color: #c3cfdf; }
+  .overlay-best { margin: 9px 0 0; font-size: 12px; color: #ffd166; font-weight: 700; }
+  .overlay-rank { margin: 6px 0 0; font-size: 12px; color: #c3cfdf; }
+  .overlay-note {
+    margin: 12px 0 0; padding: 9px 10px; border-radius: 12px; background: rgba(255, 255, 255, .055);
+    color: #b8c6d8; font-size: 11px; line-height: 1.45;
+  }
+  .result-score { margin: 4px 0 2px; font-size: 52px; font-weight: 800; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; color: #ffd166; }
+  .result-score span { font-size: 12px; font-weight: 600; letter-spacing: 0; color: #c3cfdf; margin-left: 5px; }
+  .record-chip {
+    display: inline-block; margin: 4px 0 8px; padding: 5px 10px; border-radius: 999px;
+    color: #1f180b; background: linear-gradient(135deg, #ffe08a, #ffb347); font-size: 11px; font-weight: 800;
+  }
+  .overlay-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 15px; }
+  .btn {
+    appearance: none; border: 0; border-radius: 14px; min-height: 46px; padding: 11px 15px;
+    font-size: 14px; font-weight: 800; line-height: 1.2; text-align: center; transition: transform .1s ease, filter .15s ease;
+  }
+  .btn:active { transform: scale(.985); }
+  .btn.primary { color: #20160a; background: linear-gradient(135deg, #ffd166, #ffb347); box-shadow: 0 9px 22px rgba(255, 177, 71, .25); }
+  .btn.primary:hover { filter: brightness(1.04); }
+  .overlay .btn.secondary { color: #f2f6fc; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .15); }
+  .spinner {
+    width: 26px; height: 26px; margin: 2px auto 11px; border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, .18); border-top-color: #ffd166; animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hint { margin: 9px 4px 0; min-height: 34px; color: var(--muted); font-size: 12px; line-height: 1.45; text-align: center; }
+  .side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 21px; padding: 15px 15px 14px; box-shadow: var(--shadow); }
+  .me-panel { display: flex; align-items: center; gap: 13px; }
+  .me-icon {
+    flex: none; width: 48px; height: 48px; display: grid; place-items: center; border-radius: 16px; font-size: 23px;
+    background: linear-gradient(135deg, rgba(94, 230, 168, .22), rgba(69, 160, 255, .16)); border: 1px solid var(--border);
+  }
+  .me-copy { min-width: 0; }
+  .eyebrow { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  .me-best { margin-top: 2px; font-size: 25px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .me-meta { margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+  .board-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .board-head h2 { margin: 0; font-size: 18px; letter-spacing: -.01em; }
+  .refresh-btn {
+    display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 6px 10px;
+    border-radius: 11px; border: 1px solid var(--border); background: var(--surface2);
+    color: var(--text); font-size: 11.5px; font-weight: 700;
+  }
+  .refresh-btn:disabled { opacity: .55; cursor: default; }
+  .board-sub { margin: 6px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+  .board-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; max-height: 420px; overflow: auto; overscroll-behavior: contain; }
+  .board-row {
+    display: grid; grid-template-columns: 31px minmax(0, 1fr) auto; align-items: center; gap: 9px;
+    padding: 8px 10px; border-radius: 13px; background: var(--surface2); border: 1px solid transparent;
+  }
+  .board-row.me { background: linear-gradient(135deg, rgba(255, 209, 102, .20), rgba(255, 177, 71, .07)); border-color: rgba(255, 177, 71, .45); }
+  .rank {
+    width: 28px; height: 28px; display: grid; place-items: center; border-radius: 10px;
+    background: rgba(127, 145, 172, .16); color: var(--muted); font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
+  }
+  .rank.r1 { background: linear-gradient(135deg, #ffe08a, #ffb347); color: #2a1d08; }
+  .rank.r2 { background: linear-gradient(135deg, #e2e9f3, #aab8ca); color: #1d2633; }
+  .rank.r3 { background: linear-gradient(135deg, #f1b98d, #d48a56); color: #2c1709; }
+  .board-name { min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+  .board-username { color: var(--muted); font-size: 10.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .board-score { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .board-score small { margin-left: 2px; color: var(--muted); font-size: 10px; font-weight: 600; }
+  .board-empty { padding: 22px 8px 16px; text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  .board-empty .empty-icon { display: block; margin-bottom: 7px; font-size: 34px; }
+  .board-error { margin-top: 11px; padding: 11px; border-radius: 12px; background: var(--surface2); color: var(--muted); font-size: 12px; line-height: 1.45; text-align: center; }
+  .board-error .btn { margin-top: 8px; min-height: 36px; padding: 7px 12px; font-size: 12px; width: 100%; }
+  .board-retry { appearance: none; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); color: var(--text); font-weight: 700; min-height: 36px; padding: 7px 12px; font-size: 12px; margin-top: 8px; width: 100%; }
+  .footer { margin: 14px 4px 0; color: var(--muted); font-size: 11px; line-height: 1.5; text-align: center; }
+  .boot { text-align: center; padding: 48px 20px; }
+  .boot .spinner { margin-bottom: 14px; border-color: rgba(127, 145, 172, .25); border-top-color: #ffb347; }
+  .boot-text { color: var(--muted); font-size: 13px; }
+  .blocked { text-align: center; padding: 36px 22px 30px; }
+  .blocked-icon { font-size: 48px; line-height: 1; margin-bottom: 11px; }
+  .blocked h2 { margin: 0 0 9px; font-size: 22px; line-height: 1.15; letter-spacing: -.02em; }
+  .blocked p { margin: 0 auto; max-width: 430px; color: var(--muted); font-size: 13px; line-height: 1.55; }
+  .blocked-actions { display: flex; flex-direction: column; gap: 8px; max-width: 310px; margin: 19px auto 0; }
+  .blocked .btn.secondary { color: var(--text); background: var(--surface2); border: 1px solid var(--border); }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .side { gap: 10px; }
+    .board-list { max-height: 330px; }
+    .panel { border-radius: 19px; }
+  }
+  @media (max-width: 390px) {
+    .app { padding-left: 10px; padding-right: 10px; }
+    .brand h1 { font-size: 21px; }
+    .tab { font-size: 12px; gap: 4px; }
+    .tab .tab-emoji { font-size: 15px; }
+    .stage-card { padding: 7px; border-radius: 20px; }
+    .pill { padding: 7px 9px; }
+    .pill b { font-size: 15px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge" aria-hidden="true">🎮</div>
+      <div>
+        <h1>Игры</h1>
+        <p>Дудл Джамп · Флеппи Бёрд · рейтинг своих</p>
+      </div>
+    </div>
+    <button class="icon-btn" id="soundBtn" type="button" aria-label="Выключить звук" title="Звук">🔊</button>
+  </header>
+
+  <section id="boot" class="panel boot" aria-live="polite">
+    <div class="spinner" aria-hidden="true"></div>
+    <div class="boot-text">Загружаем игры…</div>
+  </section>
+
+  <section id="blocked" class="panel blocked" hidden aria-live="polite">
+    <div class="blocked-icon" id="blockedIcon" aria-hidden="true">🔒</div>
+    <h2 id="blockedTitle">Игры только для своих</h2>
+    <p id="blockedText"></p>
+    <div class="blocked-actions">
+      <button class="btn primary" id="blockedRetry" type="button">Проверить снова</button>
+      <button class="btn secondary" id="blockedClose" type="button">Закрыть</button>
+    </div>
+  </section>
+
+  <main id="main" class="layout" hidden>
+    <section class="play-column" aria-label="Игра">
+      <div class="stage-card" id="stageCard">
+        <div class="tabs" role="tablist" aria-label="Выбор игры">
+          <button class="tab" id="tab-doodle" type="button" role="tab" data-game="doodle" aria-selected="true" aria-controls="stageWrap">
+            <span class="tab-emoji" aria-hidden="true">🦘</span><span>Дудл Джамп</span>
+          </button>
+          <button class="tab" id="tab-flappy" type="button" role="tab" data-game="flappy" aria-selected="false" aria-controls="stageWrap">
+            <span class="tab-emoji" aria-hidden="true">🐤</span><span>Флеппи Бёрд</span>
+          </button>
+        </div>
+        <div class="stage-wrap" id="stageWrap" data-game="doodle">
+          <canvas id="game" width="480" height="720" aria-label="Игровое поле"></canvas>
+
+          <div class="hud" aria-hidden="true">
+            <div class="hud-group">
+              <span class="pill"><small>Счёт</small><b id="hudScore">0</b></span>
+              <span class="pill best"><small>Рекорд</small><b id="hudBest">0</b></span>
+            </div>
+            <button class="hud-btn" id="pauseBtn" type="button" hidden aria-label="Пауза" title="Пауза">⏸</button>
+          </div>
+
+          <div class="doodle-pad" id="doodlePad" hidden>
+            <button class="pad-btn" id="padLeft" type="button" data-dir="-1" aria-label="Влево">◀</button>
+            <button class="pad-btn" id="padRight" type="button" data-dir="1" aria-label="Вправо">▶</button>
+          </div>
+
+          <div class="overlay" id="overlay" role="dialog" aria-modal="false" aria-live="polite"></div>
+        </div>
+        <p class="hint" id="hint"></p>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="panel me-panel" aria-label="Личный рекорд">
+        <div class="me-icon" aria-hidden="true">🏅</div>
+        <div class="me-copy">
+          <div class="eyebrow">Личный рекорд</div>
+          <div class="me-best" id="meBest">—</div>
+          <div class="me-meta" id="meMeta">Сыграй первую партию</div>
+        </div>
+      </section>
+
+      <section class="panel" id="boardSection" aria-label="Рейтинг">
+        <div class="board-head">
+          <h2>🏆 Рейтинг</h2>
+          <button class="refresh-btn" id="refreshBtn" type="button">↻ Обновить</button>
+        </div>
+        <p class="board-sub">Только участники белого списка · лучший результат</p>
+        <div id="boardContent">
+          <ol class="board-list" id="leaderboard" aria-label="Таблица рейтинга"></ol>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <p class="footer" id="footer">Игры доступны участникам белого списка. Рейтинг общий, рекорд — личный.</p>
+</div>
+
+<script>
+(() => {
+  'use strict'
+
+  const W = 480
+  const H = 720
+  const GAME_META = {
+    doodle: {
+      key: 'doodle',
+      title: 'Дудл Джамп',
+      badge: '🦘',
+      menuText: 'Прыгай всё выше по платформам и не падай вниз. Обычные платформы зелёные, движущиеся — оранжевые, ломающиеся — коричневые.',
+      controls: 'Удерживай левую или правую половину экрана, кнопки ◀ ▶ или клавиши A / D и стрелки.',
+      hintMenu: 'Управление: половины экрана, ◀ ▶ или A / D / стрелки.',
+      hintPlay: 'Удерживай половину экрана или ◀ ▶, чтобы двигаться.',
+      hintPaused: 'Пауза — нажми «Продолжить», когда будешь готов.',
+    },
+    flappy: {
+      key: 'flappy',
+      title: 'Флеппи Бёрд',
+      badge: '🐤',
+      menuText: 'Пролетай между трубами и получай очко за каждую пройденную пару. Не задень трубу, землю или потолок.',
+      controls: 'Тапай по экрану или нажимай Space / ↑, чтобы птица взмахнула крыльями.',
+      hintMenu: 'Управление: тап по экрану, Space или ↑.',
+      hintPlay: 'Тапай по экрану или жми Space — птица взмахнёт.',
+      hintPaused: 'Пауза — нажми «Продолжить», когда будешь готов.',
+    },
+  }
+  const GAME_KEYS = ['doodle', 'flappy']
+
+  const $ = id => document.getElementById(id)
+  const overlay = $('overlay')
+  const main = $('main')
+  const boot = $('boot')
+  const blocked = $('blocked')
+  const canvas = $('game')
+  const ctx = canvas.getContext('2d')
+  const stageWrap = $('stageWrap')
+  const hudScore = $('hudScore')
+  const hudBest = $('hudBest')
+  const pauseBtn = $('pauseBtn')
+  const doodlePad = $('doodlePad')
+  const hint = $('hint')
+  const leaderboard = $('leaderboard')
+  const boardContent = $('boardContent')
+  const meBest = $('meBest')
+  const meMeta = $('meMeta')
+  const refreshBtn = $('refreshBtn')
+  const blockedRetry = $('blockedRetry')
+  const blockedClose = $('blockedClose')
+  const soundBtn = $('soundBtn')
+  const tabs = [...document.querySelectorAll('.tab')]
+
+  const tg = (() => { try { return window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null } catch { return null } })()
+  const initData = String((tg && tg.initData) || '')
+
+  const state = {
+    selected: 'doodle',
+    phase: 'boot',
+    boards: { doodle: null, flappy: null },
+    boardErrors: { doodle: null, flappy: null },
+    boardRequests: { doodle: 0, flappy: 0 },
+    boardLoading: { doodle: false, flappy: false },
+    runId: null,
+    runGame: null,
+    lastScore: 0,
+    bestBeforeRun: 0,
+    submitting: false,
+    attemptSeq: 0,
+    submitSeq: 0,
+    result: { score: 0, best: 0, improved: false, rank: null, error: '', retryable: true },
+    blockedAt: null,
+  }
+
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
+  const rand = (min, max) => min + Math.random() * (max - min)
+  const el = (tag, className, text) => {
+    const node = document.createElement(tag)
+    if (className) node.className = className
+    if (text !== undefined) node.textContent = text
+    return node
+  }
+  const button = (label, kind, onClick) => {
+    const node = el('button', `btn ${kind || ''}`, label)
+    node.type = 'button'
+    node.addEventListener('click', onClick)
+    return node
+  }
+  function rr(c, x, y, w, h, radius) {
+    const r = Math.min(radius, w / 2, h / 2)
+    c.beginPath()
+    c.moveTo(x + r, y)
+    c.arcTo(x + w, y, x + w, y + h, r)
+    c.arcTo(x + w, y + h, x, y + h, r)
+    c.arcTo(x, y + h, x, y, r)
+    c.arcTo(x, y, x + w, y, r)
+    c.closePath()
+  }
+
+  // ---------- тема, звук, Telegram ----------
+  function applyTheme() {
+    const scheme = (tg && tg.colorScheme) || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+    const mode = scheme === 'light' ? 'light' : 'dark'
+    document.documentElement.dataset.theme = mode
+    try {
+      tg && tg.setHeaderColor && tg.setHeaderColor(mode === 'light' ? '#eef2f9' : '#0b1018')
+      tg && tg.setBackgroundColor && tg.setBackgroundColor(mode === 'light' ? '#eef2f9' : '#0b1018')
+    } catch { /* оформление не критично */ }
+  }
+
+  let soundOn = true
+  try { soundOn = window.localStorage.getItem('games-sound') !== 'off' } catch { soundOn = true }
+  let audioCtx = null
+  function ensureAudio() {
+    if (!soundOn) return null
+    try {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext
+      if (!AudioCtor) return null
+      if (!audioCtx) audioCtx = new AudioCtor()
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+      return audioCtx
+    } catch { return null }
+  }
+  function tone(freq, duration = 0.08, type = 'sine', volume = 0.035, slide = 0) {
+    if (!soundOn) return
+    const ac = ensureAudio()
+    if (!ac) return
+    try {
+      const osc = ac.createOscillator()
+      const gain = ac.createGain()
+      osc.type = type
+      osc.frequency.setValueAtTime(Math.max(40, freq), ac.currentTime)
+      if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), ac.currentTime + duration)
+      gain.gain.setValueAtTime(volume, ac.currentTime)
+      gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + duration)
+      osc.connect(gain).connect(ac.destination)
+      osc.start(ac.currentTime)
+      osc.stop(ac.currentTime + duration + 0.02)
+    } catch { /* звук не обязателен */ }
+  }
+  function updateSoundButton() {
+    soundBtn.textContent = soundOn ? '🔊' : '🔇'
+    soundBtn.setAttribute('aria-label', soundOn ? 'Выключить звук' : 'Включить звук')
+    soundBtn.setAttribute('aria-pressed', soundOn ? 'true' : 'false')
+    soundBtn.title = soundOn ? 'Звук включён' : 'Звук выключен'
+  }
+  function toggleSound() {
+    soundOn = !soundOn
+    try { window.localStorage.setItem('games-sound', soundOn ? 'on' : 'off') } catch { /* ignore */ }
+    updateSoundButton()
+    if (soundOn) tone(660, 0.08, 'triangle', 0.04)
+  }
+  soundBtn.addEventListener('click', toggleSound)
+  updateSoundButton()
+  applyTheme()
+  try { tg && tg.onEvent && tg.onEvent('themeChanged', applyTheme) } catch { /* ignore */ }
+
+  // ---------- API ----------
+  async function api(path, payload = {}) {
+    let response
+    let data = null
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const timer = controller ? window.setTimeout(() => controller.abort(), 15000) : 0
+    try {
+      response = await fetch(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ initData, ...payload }),
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      try { data = await response.json() } catch { data = null }
+    } catch (fetchError) {
+      const timeout = fetchError && fetchError.name === 'AbortError'
+      const error = new Error(timeout
+        ? 'Сервер долго не отвечает. Проверь подключение и попробуй ещё раз.'
+        : 'Нет связи с сервером. Проверь подключение и попробуй ещё раз.')
+      error.status = 0
+      error.code = timeout ? 'timeout' : 'network'
+      throw error
+    } finally {
+      window.clearTimeout(timer)
+    }
+    if (!response.ok || !data || data.ok === false) {
+      const error = new Error((data && data.message) || 'Сервер не ответил. Попробуй ещё раз.')
+      error.status = response.status
+      error.code = (data && data.error) || 'http_error'
+      throw error
+    }
+    return data
+  }
+
+  const personalBest = game => {
+    const board = state.boards[game]
+    return board && board.me && Number.isFinite(Number(board.me.best)) ? Number(board.me.best) : 0
+  }
+  const currentMeta = () => GAME_META[state.selected]
+  const currentGame = () => (state.selected === 'doodle' ? doodle : flappy)
+
+  // ---------- Doodle Jump ----------
+  class DoodleGame {
+    constructor() {
+      this.w = 44
+      this.h = 50
+      this.reset()
+    }
+    reset() {
+      this.x = W / 2
+      this.y = 575
+      this.vx = 0
+      this.vy = -800
+      this.steer = 0
+      this.face = 1
+      this.camera = 0
+      this.startY = 575
+      this.minY = 575
+      this.score = 0
+      this.platforms = []
+      this.particles = []
+      this.landPulse = 0
+      this.dead = false
+      this.lastCenter = W / 2
+      this.highest = 600
+      this.platformCounter = 0
+      this.stars = Array.from({ length: 48 }, () => ({
+        x: Math.random() * W,
+        y: Math.random() * (H + 200),
+        r: rand(0.7, 2.1),
+        a: rand(0.18, 0.62),
+      }))
+      this.addPlatform({ center: W / 2, y: 600, w: 130, type: 'normal', fixed: true })
+      this.ensurePlatforms()
+    }
+    addPlatform({ center, y, w, type, fixed = false }) {
+      const platform = {
+        y, w, type, dead: false,
+        homeX: center - w / 2,
+        x: center - w / 2,
+        range: 0, speed: 0, phase: 0,
+      }
+      if (type === 'moving') {
+        const room = Math.max(0, Math.min(platform.homeX - 12, W - (platform.homeX + w) - 12))
+        platform.range = Math.min(room, rand(26, 48))
+        platform.speed = rand(0.9, 1.5)
+        platform.phase = Math.random() * Math.PI * 2
+      }
+      this.platforms.push(platform)
+      return platform
+    }
+    ensurePlatforms() {
+      let guard = 0
+      while (this.highest > this.camera - 280 && guard < 300) {
+        guard += 1
+        const difficulty = Math.min(12, this.platformCounter * 0.22)
+        const gap = rand(70, 106) + difficulty
+        const w = rand(62, 98) - Math.min(10, this.platformCounter * 0.18)
+        // Первая платформа над стартом — почти по центру: первый прыжок понятен без обучения.
+        const center = this.platformCounter === 0
+          ? W / 2 + rand(-24, 24)
+          : clamp(this.lastCenter + rand(-124, 124), 38, W - 38)
+        this.highest -= gap
+        this.platformCounter += 1
+        let type = 'normal'
+        if (this.platformCounter % 7 !== 0) {
+          const roll = Math.random()
+          if (roll < 0.16) type = 'moving'
+          else if (roll < 0.29) type = 'fragile'
+        }
+        this.addPlatform({ center, y: this.highest, w: Math.max(56, w), type })
+        this.lastCenter = center
+      }
+    }
+    setSteer(dir) {
+      this.steer = dir
+      if (dir) this.face = dir
+    }
+    breakPlatform(platform) {
+      platform.dead = true
+      for (let i = 0; i < 7; i++) {
+        this.particles.push({
+          x: platform.x + rand(4, platform.w - 4),
+          y: platform.y + rand(2, 8),
+          vx: rand(-50, 50),
+          vy: rand(-90, 10),
+          r: rand(2, 4.6),
+          life: rand(0.45, 0.8),
+          max: 0.8,
+          color: i % 2 ? '#d99170' : '#a95c42',
+        })
+      }
+    }
+    update(dt, t) {
+      const prevY = this.y
+      if (this.steer) this.vx += (this.steer * 400 - this.vx) * Math.min(1, dt * 13)
+      else this.vx += (0 - this.vx) * Math.min(1, dt * 9)
+      this.x += this.vx * dt
+      const half = this.w / 2
+      if (this.x < -half) this.x += W + this.w
+      else if (this.x > W + half) this.x -= W + this.w
+
+      this.vy = Math.min(this.vy + 1900 * dt, 1150)
+      this.y += this.vy * dt
+      this.landPulse = Math.max(0, this.landPulse - dt * 7)
+
+      for (const p of this.platforms) {
+        if (p.type === 'moving') p.x = p.homeX + Math.sin(t * p.speed + p.phase) * p.range
+      }
+
+      if (this.vy > 0) {
+        const prevBottom = prevY + this.h / 2
+        const bottom = this.y + this.h / 2
+        for (const p of this.platforms) {
+          if (p.dead) continue
+          const overlapX = this.x + half - 7 > p.x && this.x - half + 7 < p.x + p.w
+          if (!overlapX) continue
+          if (prevBottom <= p.y + 6 && bottom >= p.y) {
+            this.y = p.y - this.h / 2
+            this.vy = -800
+            this.landPulse = 1
+            tone(520, 0.07, 'sine', 0.028, 190)
+            if (p.type === 'fragile') {
+              this.breakPlatform(p)
+              tone(190, 0.09, 'square', 0.025, -80)
+            }
+            break
+          }
+        }
+      }
+
+      this.platforms = this.platforms.filter(p => !p.dead && p.y - this.camera < H + 170)
+      this.minY = Math.min(this.minY, this.y)
+      this.camera = Math.min(this.camera, this.y - 250)
+      this.ensurePlatforms()
+      this.score = Math.max(0, Math.floor((this.startY - this.minY) / 10))
+
+      for (const p of this.particles) {
+        p.vy += 500 * dt
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        p.life -= dt
+      }
+      this.particles = this.particles.filter(p => p.life > 0).slice(-60)
+
+      return this.y - this.camera - this.h / 2 > H + 8
+    }
+    draw(c) {
+      const bg = c.createLinearGradient(0, 0, 0, H)
+      bg.addColorStop(0, '#102a3a')
+      bg.addColorStop(0.58, '#123c4a')
+      bg.addColorStop(1, '#0c2432')
+      c.fillStyle = bg
+      c.fillRect(0, 0, W, H)
+
+      // Звёзды с параллаксом.
+      for (const s of this.stars) {
+        const screenY = (((s.y - this.camera * 0.22) % (H + 80)) + (H + 80)) % (H + 80) - 40
+        c.globalAlpha = s.a
+        c.fillStyle = '#d8f4ff'
+        c.beginPath()
+        c.arc(s.x, screenY, s.r, 0, Math.PI * 2)
+        c.fill()
+      }
+      c.globalAlpha = 1
+
+      // Тёплое пятно-луна вдалеке.
+      const moon = c.createRadialGradient(384, 112, 4, 384, 112, 86)
+      moon.addColorStop(0, 'rgba(255, 224, 138, .26)')
+      moon.addColorStop(1, 'rgba(255, 224, 138, 0)')
+      c.fillStyle = moon
+      c.beginPath()
+      c.arc(384, 112, 86, 0, Math.PI * 2)
+      c.fill()
+      c.fillStyle = 'rgba(255, 228, 160, .80)'
+      c.beginPath()
+      c.arc(384, 112, 24, 0, Math.PI * 2)
+      c.fill()
+      c.fillStyle = 'rgba(16, 42, 58, .55)'
+      c.beginPath()
+      c.arc(393, 105, 21, 0, Math.PI * 2)
+      c.fill()
+
+      // Дальние холмы у нижнего края экрана.
+      c.fillStyle = 'rgba(9, 31, 40, .50)'
+      c.beginPath()
+      c.moveTo(0, H)
+      c.lineTo(0, H - 110)
+      c.quadraticCurveTo(95, H - 185, 195, H - 118)
+      c.quadraticCurveTo(310, H - 62, 420, H - 142)
+      c.quadraticCurveTo(455, H - 165, W, H - 130)
+      c.lineTo(W, H)
+      c.closePath()
+      c.fill()
+
+      for (const p of this.platforms) {
+        const y = p.y - this.camera
+        if (y < -40 || y > H + 40) continue
+        this.drawPlatform(c, p, y)
+      }
+      for (const p of this.particles) {
+        c.globalAlpha = clamp(p.life / p.max, 0, 1)
+        c.fillStyle = p.color
+        c.beginPath()
+        c.arc(p.x, p.y - this.camera, p.r, 0, Math.PI * 2)
+        c.fill()
+      }
+      c.globalAlpha = 1
+
+      const sy = this.y - this.camera
+      if (sy > -80 && sy < H + 80) this.drawDoodler(c, sy)
+    }
+    drawPlatform(c, p, y) {
+      const palettes = {
+        normal: { base: '#38b978', top: '#85eab0', shadow: '#1a6f4a', stroke: 'rgba(8, 40, 27, .45)' },
+        moving: { base: '#f2a348', top: '#ffd18c', shadow: '#a35f23', stroke: 'rgba(70, 37, 8, .45)' },
+        fragile: { base: '#b96b4d', top: '#e3a081', shadow: '#713c2b', stroke: 'rgba(44, 21, 13, .42)' },
+      }
+      const p0 = palettes[p.type] || palettes.normal
+      c.save()
+      c.fillStyle = 'rgba(0, 0, 0, .22)'
+      rr(c, p.x + 2, y + 7, p.w, 15, 8)
+      c.fill()
+      c.fillStyle = p0.base
+      rr(c, p.x, y, p.w, 15, 8)
+      c.fill()
+      c.fillStyle = p0.top
+      rr(c, p.x + 3, y + 2, p.w - 6, 5, 2.5)
+      c.fill()
+      c.strokeStyle = p0.stroke
+      c.lineWidth = 1.5
+      rr(c, p.x, y, p.w, 15, 8)
+      c.stroke()
+      if (p.type === 'fragile') {
+        c.strokeStyle = 'rgba(78, 35, 21, .62)'
+        c.lineWidth = 1.5
+        c.beginPath()
+        c.moveTo(p.x + p.w * 0.32, y + 2)
+        c.lineTo(p.x + p.w * 0.42, y + 8)
+        c.lineTo(p.x + p.w * 0.55, y + 5)
+        c.lineTo(p.x + p.w * 0.65, y + 11)
+        c.stroke()
+      } else if (p.type === 'moving') {
+        c.fillStyle = 'rgba(255, 255, 255, .35)'
+        c.beginPath()
+        c.arc(p.x + 14, y + 8, 1.6, 0, Math.PI * 2)
+        c.arc(p.x + p.w - 14, y + 8, 1.6, 0, Math.PI * 2)
+        c.fill()
+      }
+      c.restore()
+    }
+    drawDoodler(c, sy) {
+      const squash = this.landPulse
+      c.save()
+      c.translate(this.x, sy)
+      c.scale(this.face < 0 ? -1 : 1, 1)
+      c.scale(1 + squash * 0.05, 1 - squash * 0.08)
+      // тень-подложка
+      c.fillStyle = 'rgba(0,0,0,.16)'
+      c.beginPath()
+      c.ellipse(0, 24, 18, 5, 0, 0, Math.PI * 2)
+      c.fill()
+      // лапки
+      c.fillStyle = '#2e7a43'
+      rr(c, -16, 17, 11, 10, 4); c.fill()
+      rr(c, 5, 17, 11, 10, 4); c.fill()
+      // усики
+      c.strokeStyle = '#2e7a43'
+      c.lineWidth = 2.4
+      c.lineCap = 'round'
+      c.beginPath()
+      c.moveTo(-6, -23); c.quadraticCurveTo(-14, -37, -10, -41)
+      c.moveTo(6, -23); c.quadraticCurveTo(14, -37, 10, -41)
+      c.stroke()
+      c.fillStyle = '#ffd166'
+      c.beginPath(); c.arc(-10, -42, 3.2, 0, Math.PI * 2); c.arc(10, -42, 3.2, 0, Math.PI * 2); c.fill()
+      // тело
+      c.fillStyle = '#9de966'
+      rr(c, -22, -24, 44, 48, 16); c.fill()
+      c.strokeStyle = '#2e7a43'
+      c.lineWidth = 2.4
+      rr(c, -22, -24, 44, 48, 16); c.stroke()
+      c.fillStyle = 'rgba(255, 255, 255, .25)'
+      rr(c, -16, -19, 13, 20, 6); c.fill()
+      c.fillStyle = 'rgba(46, 122, 67, .28)'
+      rr(c, 4, 7, 13, 11, 5); c.fill()
+      // глаза
+      for (const ex of [-9, 9]) {
+        c.fillStyle = '#ffffff'
+        c.beginPath(); c.arc(ex, -9, 7.2, 0, Math.PI * 2); c.fill()
+        c.fillStyle = '#15251a'
+        c.beginPath(); c.arc(ex + 2.2, -8, 3.1, 0, Math.PI * 2); c.fill()
+        c.fillStyle = '#ffffff'
+        c.beginPath(); c.arc(ex + 3.2, -9.2, 1, 0, Math.PI * 2); c.fill()
+      }
+      // улыбка
+      c.strokeStyle = '#235a32'
+      c.lineWidth = 2.2
+      c.lineCap = 'round'
+      c.beginPath()
+      c.arc(0, 3, 8, 0.12 * Math.PI, 0.88 * Math.PI)
+      c.stroke()
+      c.restore()
+    }
+  }
+
+  // ---------- Flappy Bird ----------
+  class FlappyGame {
+    constructor() {
+      this.pipeW = 74
+      this.gap = 176
+      this.speed = 165
+      this.spacing = 238
+      this.groundY = H - 96
+      this.reset()
+    }
+    reset() {
+      this.bird = { x: 132, y: 310, vy: 0, rot: 0, flapAnim: 0 }
+      this.pipes = []
+      this.nextPipeX = W + 150
+      this.lastGapCenter = 320
+      this.score = 0
+      this.groundScroll = 0
+      this.wing = 0
+      this.dead = false
+      this.particles = []
+      this.clouds = Array.from({ length: 5 }, (_, i) => ({
+        x: rand(30, W - 80),
+        y: 90 + i * 74 + rand(-20, 20),
+        scale: rand(0.65, 1.25),
+        speed: rand(5, 13),
+        alpha: rand(0.10, 0.22),
+      }))
+      this.stars = Array.from({ length: 38 }, () => ({ x: Math.random() * W, y: Math.random() * (this.groundY - 160), r: rand(0.6, 1.9), a: rand(0.2, 0.7) }))
+      this.buildings = []
+      let bx = -20
+      let index = 0
+      while (bx < W + 60) {
+        const bw = rand(34, 65)
+        this.buildings.push({ x: bx, w: bw, h: rand(42, 126), lit: index % 3 !== 0 })
+        bx += bw + rand(2, 8)
+        index += 1
+      }
+    }
+    flap() {
+      if (this.dead) return
+      this.bird.vy = -400
+      this.bird.flapAnim = 1
+      tone(430, 0.075, 'triangle', 0.034, 180)
+    }
+    spawnPipe(x) {
+      const center = this.pipes.length === 0
+        ? 320
+        : clamp(this.lastGapCenter + rand(-112, 112), 172, 486)
+      this.lastGapCenter = center
+      this.pipes.push({ x, gapY: center, scored: false })
+    }
+    update(dt, t) {
+      const b = this.bird
+      b.vy = Math.min(b.vy + 1500 * dt, 720)
+      b.y += b.vy * dt
+      b.rot = clamp(b.vy / 620, -0.46, 1.08)
+      this.wing += dt * (b.flapAnim > 0 ? 25 : 10)
+      b.flapAnim = Math.max(0, b.flapAnim - dt * 5.5)
+      this.groundScroll += this.speed * dt
+      for (const cloud of this.clouds) cloud.x += cloud.speed * dt
+
+      this.nextPipeX -= this.speed * dt
+      if (this.nextPipeX <= W + 80) {
+        this.spawnPipe(this.nextPipeX)
+        this.nextPipeX += this.spacing
+      }
+      for (const p of this.pipes) p.x -= this.speed * dt
+      this.pipes = this.pipes.filter(p => p.x + this.pipeW > -50)
+
+      const r = 12.5
+      if (b.y - r <= 0) { b.y = r; return true }
+      if (b.y + r >= this.groundY) { b.y = this.groundY - r; return true }
+
+      for (const p of this.pipes) {
+        const top = p.gapY - this.gap / 2
+        const bottom = p.gapY + this.gap / 2
+        const nearX = b.x + r > p.x && b.x - r < p.x + this.pipeW
+        if (nearX && (b.y - r < top || b.y + r > bottom)) return true
+      }
+      for (const p of this.pipes) {
+        if (!p.scored && p.x + this.pipeW < b.x - r) {
+          p.scored = true
+          this.score += 1
+          tone(880, 0.07, 'triangle', 0.035, 180)
+          for (let i = 0; i < 5; i++) {
+            this.particles.push({
+              x: b.x + rand(2, 16), y: b.y + rand(-14, 2),
+              vx: rand(16, 60), vy: rand(-42, -8), r: rand(1.6, 3), life: 0.4, max: 0.4,
+            })
+          }
+        }
+      }
+      for (const p of this.particles) {
+        p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 25 * dt; p.life -= dt
+      }
+      this.particles = this.particles.filter(p => p.life > 0)
+      return false
+    }
+    draw(c) {
+      const sky = c.createLinearGradient(0, 0, 0, H)
+      sky.addColorStop(0, '#0c2030')
+      sky.addColorStop(0.5, '#17465a')
+      sky.addColorStop(1, '#2c6e70')
+      c.fillStyle = sky
+      c.fillRect(0, 0, W, H)
+
+      // Звёзды.
+      for (const s of this.stars) {
+        c.globalAlpha = s.a
+        c.fillStyle = '#e0f7ff'
+        c.beginPath(); c.arc(s.x, s.y, s.r, 0, Math.PI * 2); c.fill()
+      }
+      c.globalAlpha = 1
+
+      // Луна с ореолом.
+      const halo = c.createRadialGradient(382, 112, 8, 382, 112, 108)
+      halo.addColorStop(0, 'rgba(255, 224, 145, .28)')
+      halo.addColorStop(1, 'rgba(255, 224, 145, 0)')
+      c.fillStyle = halo
+      c.beginPath(); c.arc(382, 112, 108, 0, Math.PI * 2); c.fill()
+      c.fillStyle = '#ffe6a3'
+      c.beginPath(); c.arc(382, 112, 40, 0, Math.PI * 2); c.fill()
+      c.fillStyle = 'rgba(215, 175, 95, .34)'
+      c.beginPath(); c.arc(368, 99, 7, 0, Math.PI * 2); c.arc(393, 121, 5, 0, Math.PI * 2); c.arc(388, 95, 3.2, 0, Math.PI * 2); c.fill()
+
+      // Облака.
+      for (const cloud of this.clouds) {
+        this.drawCloud(c, cloud)
+      }
+
+      // Дальний город.
+      const baseY = this.groundY
+      for (const b of this.buildings) {
+        c.fillStyle = 'rgba(8, 31, 43, .72)'
+        c.fillRect(b.x, baseY - b.h, b.w, b.h)
+        c.fillStyle = 'rgba(11, 42, 54, .9)'
+        c.fillRect(b.x, baseY - b.h, b.w, 5)
+        if (b.lit) {
+          c.fillStyle = 'rgba(255, 214, 120, .42)'
+          for (let wy = baseY - b.h + 14; wy < baseY - 12; wy += 17) {
+            for (let wx = b.x + 7; wx < b.x + b.w - 8; wx += 13) {
+              if ((Math.floor(wx + wy) % 3) === 0) c.fillRect(wx, wy, 4, 6)
+            }
+          }
+        }
+      }
+
+      for (const p of this.pipes) this.drawPipePair(c, p)
+      this.drawGround(c)
+      for (const p of this.particles) {
+        c.globalAlpha = clamp(p.life / p.max, 0, 1)
+        c.fillStyle = '#ffe08a'
+        c.beginPath(); c.arc(p.x, p.y, p.r, 0, Math.PI * 2); c.fill()
+      }
+      c.globalAlpha = 1
+      this.drawBird(c)
+    }
+    drawCloud(c, cloud) {
+      c.save()
+      c.globalAlpha = cloud.alpha
+      c.fillStyle = '#e6f8ff'
+      c.translate(cloud.x, cloud.y)
+      c.scale(cloud.scale, cloud.scale)
+      c.beginPath()
+      c.arc(-28, 4, 17, 0, Math.PI * 2)
+      c.arc(-8, -2, 23, 0, Math.PI * 2)
+      c.arc(18, 3, 19, 0, Math.PI * 2)
+      c.arc(38, 8, 12, 0, Math.PI * 2)
+      c.fill()
+      c.restore()
+    }
+    drawPipePair(c, p) {
+      const top = p.gapY - this.gap / 2
+      const bottom = p.gapY + this.gap / 2
+      this.drawPipe(c, p.x, 0, this.pipeW, top, 'down')
+      this.drawPipe(c, p.x, bottom, this.pipeW, this.groundY - bottom, 'up')
+    }
+    drawPipe(c, x, y, w, h, capSide) {
+      if (h <= 0) return
+      const grad = c.createLinearGradient(x, 0, x + w, 0)
+      grad.addColorStop(0, '#1b7650')
+      grad.addColorStop(0.22, '#42c481')
+      grad.addColorStop(0.58, '#2eab6d')
+      grad.addColorStop(1, '#176042')
+      c.fillStyle = grad
+      c.fillRect(x, y, w, h)
+      c.fillStyle = 'rgba(255, 255, 255, .16)'
+      c.fillRect(x + 9, y, 6, h)
+      c.fillStyle = 'rgba(0, 0, 0, .13)'
+      c.fillRect(x + w - 13, y, 5, h)
+      c.strokeStyle = 'rgba(5, 38, 25, .55)'
+      c.lineWidth = 2
+      c.strokeRect(x + 1, y, w - 2, h)
+
+      const capH = 27
+      const capY = capSide === 'down' ? y + h - capH : y
+      const capGrad = c.createLinearGradient(x - 7, 0, x + w + 7, 0)
+      capGrad.addColorStop(0, '#176042')
+      capGrad.addColorStop(0.24, '#5bd693')
+      capGrad.addColorStop(0.6, '#33b574')
+      capGrad.addColorStop(1, '#14543a')
+      c.fillStyle = capGrad
+      rr(c, x - 7, capY, w + 14, capH, 8)
+      c.fill()
+      c.strokeStyle = 'rgba(5, 38, 25, .6)'
+      c.lineWidth = 2
+      rr(c, x - 7, capY, w + 14, capH, 8)
+      c.stroke()
+      c.fillStyle = 'rgba(255, 255, 255, .18)'
+      rr(c, x + 1, capY + 4, 7, capH - 8, 3)
+      c.fill()
+    }
+    drawGround(c) {
+      const y = this.groundY
+      c.fillStyle = '#153b2c'
+      c.fillRect(0, y, W, H - y)
+      c.fillStyle = '#43c783'
+      c.fillRect(0, y, W, 11)
+      c.fillStyle = '#2b9c67'
+      c.fillRect(0, y + 11, W, 5)
+      c.fillStyle = 'rgba(255, 255, 255, .16)'
+      c.fillRect(0, y + 2, W, 2)
+      const offset = -(this.groundScroll % 32)
+      c.fillStyle = 'rgba(12, 48, 35, .45)'
+      for (let x = offset - 32; x < W + 32; x += 32) {
+        c.beginPath()
+        c.moveTo(x, y + 23)
+        c.lineTo(x + 13, y + 23)
+        c.lineTo(x + 6, y + 33)
+        c.closePath()
+        c.fill()
+      }
+      c.fillStyle = 'rgba(255, 255, 255, .05)'
+      for (let x = offset; x < W + 40; x += 64) c.fillRect(x, y + 44, 26, 3)
+    }
+    drawBird(c) {
+      const b = this.bird
+      const flap = Math.sin(this.wing) * 0.65
+      c.save()
+      c.translate(b.x, b.y)
+      c.rotate(b.rot)
+      // тень под птицей
+      c.fillStyle = 'rgba(0, 0, 0, .14)'
+      c.beginPath(); c.ellipse(0, 18, 15, 4, 0, 0, Math.PI * 2); c.fill()
+      c.scale(-1, 1)
+      // хвост
+      c.fillStyle = '#f1b93d'
+      c.beginPath()
+      c.moveTo(-14, -2); c.lineTo(-27, -9); c.lineTo(-23, 3); c.lineTo(-28, 10); c.lineTo(-13, 7)
+      c.closePath(); c.fill()
+      c.strokeStyle = '#7a4a00'; c.lineWidth = 2; c.stroke()
+      // тело
+      const body = c.createLinearGradient(0, -18, 0, 18)
+      body.addColorStop(0, '#ffe36b')
+      body.addColorStop(0.62, '#ffd046')
+      body.addColorStop(1, '#f3a92e')
+      c.fillStyle = body
+      c.beginPath(); c.ellipse(0, 0, 18, 15, 0, 0, Math.PI * 2); c.fill()
+      c.strokeStyle = '#7a4a00'; c.lineWidth = 2.2; c.stroke()
+      // брюшко
+      c.fillStyle = 'rgba(255, 247, 205, .78)'
+      c.beginPath(); c.ellipse(3, 7, 10, 6, -0.12, 0, Math.PI * 2); c.fill()
+      // крыло
+      c.save()
+      c.translate(-5, 2)
+      c.rotate(flap)
+      c.fillStyle = '#f6b93b'
+      c.beginPath(); c.ellipse(-2, 0, 11, 7, 0, 0, Math.PI * 2); c.fill()
+      c.strokeStyle = '#8a5608'; c.lineWidth = 1.7; c.stroke()
+      c.fillStyle = 'rgba(255, 255, 255, .24)'
+      c.beginPath(); c.ellipse(-3, -2, 6, 2.6, -0.2, 0, Math.PI * 2); c.fill()
+      c.restore()
+      // глаз
+      c.fillStyle = '#ffffff'
+      c.beginPath(); c.arc(8, -6, 5.4, 0, Math.PI * 2); c.fill()
+      c.strokeStyle = 'rgba(90, 55, 4, .65)'; c.lineWidth = 1.2; c.stroke()
+      c.fillStyle = '#20170c'
+      c.beginPath(); c.arc(10, -6, 2.5, 0, Math.PI * 2); c.fill()
+      c.fillStyle = '#ffffff'
+      c.beginPath(); c.arc(10.8, -7, 0.9, 0, Math.PI * 2); c.fill()
+      // клюв
+      c.fillStyle = '#ff8a3d'
+      c.beginPath(); c.moveTo(15, 0); c.lineTo(28, 4); c.lineTo(15, 8); c.closePath(); c.fill()
+      c.strokeStyle = '#8c3c08'; c.lineWidth = 1.7; c.stroke()
+      c.fillStyle = 'rgba(255, 255, 255, .22)'
+      c.beginPath(); c.moveTo(17, 2); c.lineTo(24, 4); c.lineTo(17, 5); c.closePath(); c.fill()
+      c.restore()
+    }
+  }
+
+  const doodle = new DoodleGame()
+  const flappy = new FlappyGame()
+  let rafId = 0
+  let lastTs = 0
+
+  // ---------- отрисовка и игровой цикл ----------
+  function drawScene() {
+    if (!canvas.width || !canvas.height) return
+    const sx = canvas.width / W
+    const sy = canvas.height / H
+    ctx.setTransform(sx, 0, 0, sy, 0, 0)
+    ctx.clearRect(0, 0, W, H)
+    currentGame().draw(ctx)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+  }
+  function resizeCanvas() {
+    const rect = canvas.getBoundingClientRect()
+    if (rect.width < 2 || rect.height < 2) return
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const width = Math.round(rect.width * dpr)
+    const height = Math.round(rect.height * dpr)
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+    }
+    drawScene()
+  }
+
+  function frame(ts) {
+    if (state.phase !== 'playing') { rafId = 0; return }
+    if (!lastTs) lastTs = ts
+    const dt = Math.min(0.033, Math.max(0, (ts - lastTs) / 1000))
+    lastTs = ts
+    const game = currentGame()
+    const dead = game.update(dt, ts / 1000)
+    drawScene()
+    state.currentScore = game.score
+    updateHud()
+    if (dead) {
+      rafId = 0
+      onGameOver()
+      return
+    }
+    rafId = window.requestAnimationFrame(frame)
+  }
+  function startLoop() {
+    if (rafId) return
+    lastTs = 0
+    rafId = window.requestAnimationFrame(frame)
+  }
+  function stopLoop() {
+    if (rafId) window.cancelAnimationFrame(rafId)
+    rafId = 0
+    lastTs = 0
+  }
+
+  // ---------- управление ----------
+  const steerTokens = new Map()
+  function updateSteer() {
+    let dir = 0
+    for (const value of steerTokens.values()) { if (value) { dir = value; break } }
+    if (state.selected === 'doodle' && (state.phase === 'playing' || state.phase === 'paused')) doodle.setSteer(dir)
+  }
+  function setSteer(token, dir) {
+    if (dir) steerTokens.set(token, dir)
+    else steerTokens.delete(token)
+    updateSteer()
+  }
+  function clearSteer() {
+    steerTokens.clear()
+    doodle.setSteer(0)
+    document.querySelectorAll('.pad-btn.active').forEach(node => node.classList.remove('active'))
+  }
+
+  canvas.addEventListener('pointerdown', event => {
+    if (state.phase !== 'playing') return
+    event.preventDefault()
+    if (state.selected === 'doodle') {
+      const rect = canvas.getBoundingClientRect()
+      const dir = event.clientX - rect.left < rect.width / 2 ? -1 : 1
+      try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      setSteer(`canvas-${event.pointerId}`, dir)
+    } else {
+      flappy.flap()
+    }
+  })
+  canvas.addEventListener('pointermove', event => {
+    if (state.phase !== 'playing' || state.selected !== 'doodle') return
+    if (!steerTokens.has(`canvas-${event.pointerId}`)) return
+    const rect = canvas.getBoundingClientRect()
+    setSteer(`canvas-${event.pointerId}`, event.clientX - rect.left < rect.width / 2 ? -1 : 1)
+  })
+  const releaseCanvasPointer = event => setSteer(`canvas-${event.pointerId}`, 0)
+  canvas.addEventListener('pointerup', releaseCanvasPointer)
+  canvas.addEventListener('pointercancel', releaseCanvasPointer)
+  canvas.addEventListener('lostpointercapture', releaseCanvasPointer)
+  canvas.addEventListener('contextmenu', event => event.preventDefault())
+
+  document.querySelectorAll('.pad-btn').forEach(pad => {
+    const dir = Number(pad.dataset.dir)
+    const token = `pad-${dir}`
+    const press = event => {
+      if (state.phase !== 'playing' || state.selected !== 'doodle') return
+      event.preventDefault()
+      event.stopPropagation()
+      try { pad.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      pad.classList.add('active')
+      setSteer(token, dir)
+    }
+    const release = () => {
+      pad.classList.remove('active')
+      setSteer(token, 0)
+    }
+    pad.addEventListener('pointerdown', press)
+    pad.addEventListener('pointerup', release)
+    pad.addEventListener('pointercancel', release)
+    pad.addEventListener('lostpointercapture', release)
+  })
+
+  const LEFT_KEYS = new Set(['ArrowLeft', 'a', 'A', 'ф', 'Ф'])
+  const RIGHT_KEYS = new Set(['ArrowRight', 'd', 'D', 'в', 'В'])
+  const FLAP_KEYS = new Set([' ', 'ArrowUp', 'w', 'W', 'ц', 'Ц'])
+  const keyTokens = new Set()
+  window.addEventListener('keydown', event => {
+    if (state.phase === 'playing') {
+      if (state.selected === 'doodle' && (LEFT_KEYS.has(event.key) || RIGHT_KEYS.has(event.key))) {
+        event.preventDefault()
+        const left = LEFT_KEYS.has(event.key)
+        const token = `key-${left ? 'left' : 'right'}`
+        if (!keyTokens.has(token)) { keyTokens.add(token); setSteer(token, left ? -1 : 1) }
+      } else if (state.selected === 'flappy' && FLAP_KEYS.has(event.key)) {
+        event.preventDefault()
+        if (!event.repeat) flappy.flap()
+      } else if (event.key === 'p' || event.key === 'P' || event.key === 'з' || event.key === 'З') {
+        event.preventDefault()
+        pauseGame()
+      }
+    } else if (state.phase === 'paused' && (event.key === 'Escape' || event.key === 'p' || event.key === 'P' || event.key === 'з' || event.key === 'З')) {
+      event.preventDefault()
+      resumeGame()
+    }
+  })
+  window.addEventListener('keyup', event => {
+    if (state.selected !== 'doodle') return
+    if (LEFT_KEYS.has(event.key)) { keyTokens.delete('key-left'); setSteer('key-left', 0) }
+    if (RIGHT_KEYS.has(event.key)) { keyTokens.delete('key-right'); setSteer('key-right', 0) }
+  })
+  window.addEventListener('blur', () => clearSteer())
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state.phase === 'playing') pauseGame()
+  })
+
+  // ---------- состояния и интерфейс ----------
+  function overlayButton(label, kind, onClick) {
+    return button(label, kind, onClick)
+  }
+  function showOverlay({ badge, title, text, score, improved, best, rank, note, buttons = [], spinner = false, ariaLabel }) {
+    overlay.replaceChildren()
+    const card = el('div', 'overlay-card')
+    if (spinner) card.append(el('div', 'spinner'))
+    else if (badge) card.append(el('div', 'overlay-badge', badge))
+    if (title) card.append(el('h2', 'overlay-title', title))
+    if (score !== undefined && score !== null) {
+      const node = el('div', 'result-score', String(score))
+      node.append(el('span', '', 'очков'))
+      card.append(node)
+    }
+    if (improved) card.append(el('div', 'record-chip', '✨ Новый рекорд!'))
+    if (text) card.append(el('p', 'overlay-text', text))
+    if (best !== undefined && best !== null) card.append(el('p', 'overlay-best', `Лучший результат: ${best}`))
+    if (rank) card.append(el('p', 'overlay-rank', `Место в рейтинге: #${rank}`))
+    if (note) card.append(el('p', 'overlay-note', note))
+    if (buttons.length) {
+      const actions = el('div', 'overlay-actions')
+      for (const item of buttons) actions.append(item)
+      card.append(actions)
+    }
+    if (ariaLabel) overlay.setAttribute('aria-label', ariaLabel)
+    else overlay.removeAttribute('aria-label')
+    overlay.append(card)
+    overlay.hidden = false
+  }
+  function hideOverlay() {
+    overlay.hidden = true
+    overlay.replaceChildren()
+  }
+
+  function renderOverlay() {
+    if (state.phase === 'boot' || state.phase === 'blocked') { hideOverlay(); return }
+    if (state.phase === 'playing') { hideOverlay(); return }
+    const meta = currentMeta()
+    if (state.phase === 'menu') {
+      const best = personalBest(state.selected)
+      showOverlay({
+        badge: meta.badge,
+        title: meta.title,
+        text: meta.menuText,
+        best: best > 0 ? best : null,
+        note: meta.controls,
+        buttons: [overlayButton(`▶ Играть в «${meta.title}»`, 'primary', beginRun)],
+        ariaLabel: `Начало игры ${meta.title}`,
+      })
+      return
+    }
+    if (state.phase === 'starting') {
+      showOverlay({ spinner: true, title: 'Готовим попытку…', text: 'Секунду, связываемся с сервером.', ariaLabel: 'Загрузка' })
+      return
+    }
+    if (state.phase === 'paused') {
+      showOverlay({
+        badge: '⏸', title: 'Пауза', text: 'Продолжи, когда будешь готов.',
+        buttons: [overlayButton('▶ Продолжить', 'primary', resumeGame)],
+        ariaLabel: 'Пауза',
+      })
+      return
+    }
+    if (state.phase === 'saving') {
+      showOverlay({ spinner: true, title: 'Сохраняю результат…', score: state.lastScore, text: 'Обновляем рейтинг.', ariaLabel: 'Сохранение результата' })
+      return
+    }
+    if (state.phase === 'over') {
+      const result = state.result
+      const zero = Number(result.score) === 0
+      showOverlay({
+        badge: result.improved ? '🏆' : '🏁',
+        title: result.improved ? 'Новый рекорд!' : 'Игра окончена',
+        score: result.score,
+        text: zero
+          ? 'Пока без очков — попробуй ещё раз, всё получится!'
+          : (result.rank ? `Ты на ${result.rank} месте среди своих.` : 'Результат сохранён в рейтинге.'),
+        best: zero ? null : result.best,
+        buttons: [
+          overlayButton('🔄 Играть снова', 'primary', beginRun),
+          overlayButton('🏆 К рейтингу', 'secondary', () => $('boardSection').scrollIntoView({ behavior: 'smooth', block: 'start' })),
+        ],
+        ariaLabel: 'Результат игры',
+      })
+      return
+    }
+    if (state.phase === 'saveError') {
+      const result = state.result
+      showOverlay({
+        badge: '⚠️',
+        title: 'Результат не сохранён',
+        score: result.score,
+        text: result.error,
+        note: result.retryable ? 'Попытка ещё активна: отправку можно повторить.' : 'Эта попытка закрыта. Сыграй ещё раз, чтобы попасть в рейтинг.',
+        buttons: result.retryable
+          ? [overlayButton('↻ Повторить отправку', 'primary', submitScore), overlayButton('Сыграть заново', 'secondary', beginRun)]
+          : [overlayButton('🔄 Играть снова', 'primary', beginRun)],
+        ariaLabel: 'Ошибка сохранения результата',
+      })
+      return
+    }
+    if (state.phase === 'startError') {
+      showOverlay({
+        badge: '⚠️', title: 'Не удалось начать игру', text: state.result.error || 'Попробуй ещё раз.',
+        buttons: [overlayButton('Повторить', 'primary', beginRun), overlayButton('В меню', 'secondary', returnToMenu)],
+        ariaLabel: 'Ошибка запуска игры',
+      })
+    }
+  }
+
+  function updateHud() {
+    const score = (state.phase === 'playing' || state.phase === 'paused')
+      ? (state.currentScore || 0)
+      : (state.phase === 'saving' || state.phase === 'over' || state.phase === 'saveError' ? state.lastScore : 0)
+    const best = Math.max(personalBest(state.selected), score)
+    hudScore.textContent = String(score)
+    hudBest.textContent = String(best)
+  }
+  function renderTabs() {
+    const locked = state.phase === 'starting' || state.phase === 'saving'
+    for (const tab of tabs) {
+      const active = tab.dataset.game === state.selected
+      tab.setAttribute('aria-selected', active ? 'true' : 'false')
+      tab.tabIndex = active ? 0 : -1
+      tab.disabled = locked
+    }
+  }
+  function renderControls() {
+    pauseBtn.hidden = state.phase !== 'playing'
+    doodlePad.hidden = !(state.phase === 'playing' && state.selected === 'doodle')
+    stageWrap.dataset.game = state.selected
+    const meta = currentMeta()
+    if (state.phase === 'playing') hint.textContent = meta.hintPlay
+    else if (state.phase === 'paused') hint.textContent = meta.hintPaused
+    else if (state.phase === 'over') hint.textContent = 'Результат уже в рейтинге — можно сыграть ещё раз.'
+    else if (state.phase === 'saveError') hint.textContent = 'Результат пока не сохранён.'
+    else if (state.phase === 'starting') hint.textContent = 'Готовим новую попытку…'
+    else if (state.phase === 'saving') hint.textContent = 'Сохраняем результат…'
+    else if (state.phase === 'startError') hint.textContent = 'Игра не началась — проверь соединение.'
+    else hint.textContent = meta.hintMenu
+    canvas.style.cursor = state.phase === 'playing' && state.selected === 'flappy' ? 'pointer' : 'default'
+  }
+  function renderMe() {
+    const board = state.boards[state.selected]
+    const error = state.boardErrors[state.selected]
+    if (!board) {
+      meBest.textContent = '—'
+      meMeta.textContent = error ? 'Рейтинг временно недоступен' : 'Загружаем рейтинг…'
+      return
+    }
+    const me = board.me
+    if (me && Number(me.best) > 0) {
+      meBest.textContent = String(me.best)
+      const parts = []
+      if (me.rank) parts.push(`место #${me.rank}`)
+      if (me.plays) parts.push(`партий: ${me.plays}`)
+      meMeta.textContent = parts.length ? `${parts.join(' · ')}` : 'Личный лучший результат'
+    } else {
+      meBest.textContent = '0'
+      meMeta.textContent = 'Сыграй первую партию — рейтинг ждёт'
+    }
+  }
+  function renderBoard() {
+    const game = state.selected
+    const board = state.boards[game]
+    const error = state.boardErrors[game]
+    const list = leaderboard
+    list.replaceChildren()
+    // Убираем старые блоки ошибок/пустоты, оставляя список.
+    for (const node of [...boardContent.children]) if (node !== list) node.remove()
+    if (error) {
+      const box = el('div', 'board-error', error)
+      const retry = el('button', 'board-retry', 'Повторить')
+      retry.type = 'button'
+      retry.addEventListener('click', () => loadBoard(game, { force: true }))
+      box.append(retry)
+      boardContent.append(box)
+    }
+    if (!board) {
+      if (!error) {
+        const loading = el('div', 'board-empty')
+        loading.append(el('span', 'empty-icon', '⏳'))
+        loading.append(document.createTextNode('Загружаем рейтинг…'))
+        boardContent.append(loading)
+      }
+      return
+    }
+    if (!board.entries.length) {
+      const empty = el('div', 'board-empty')
+      empty.append(el('span', 'empty-icon', '🏁'))
+      empty.append(document.createTextNode('Пока никто не играл — будь первым!'))
+      boardContent.append(empty)
+      return
+    }
+    const fragment = document.createDocumentFragment()
+    for (const entry of board.entries) {
+      const row = el('li', `board-row${entry.isMe ? ' me' : ''}`)
+      const rank = el('span', `rank${entry.rank <= 3 ? ` r${entry.rank}` : ''}`, String(entry.rank))
+      rank.setAttribute('aria-label', `Место ${entry.rank}`)
+      const nameWrap = el('div', 'board-name')
+      const name = el('span', '', entry.name || 'Игрок')
+      nameWrap.append(name)
+      const handle = entry.username ? `@${entry.username}` : ''
+      if (handle && handle.toLowerCase() !== String(entry.name || '').toLowerCase()) {
+        nameWrap.append(el('span', 'board-username', handle))
+      }
+      if (entry.isMe) nameWrap.append(el('span', 'board-username', 'это ты'))
+      const score = el('span', 'board-score', String(entry.best))
+      score.append(el('small', '', 'очк.'))
+      row.append(rank, nameWrap, score)
+      fragment.append(row)
+    }
+    list.append(fragment)
+  }
+  function renderAll() {
+    renderTabs()
+    renderControls()
+    updateHud()
+    renderMe()
+    renderBoard()
+    renderOverlay()
+  }
+
+  // ---------- загрузка рейтинга ----------
+  function showBlockedFor(error) {
+    const forbidden = error && error.status === 403
+    state.phase = 'blocked'
+    state.runId = null
+    state.runGame = null
+    state.submitting = false
+    stopLoop()
+    clearSteer()
+    showBlocked({
+      icon: forbidden ? '🔒' : '📱',
+      title: forbidden ? 'Игры только для своих' : 'Откройте игру заново',
+      text: forbidden
+        ? (error.message || 'Игры доступны только участникам белого списка — администратору, авторам и тем, кому открыт доступ.')
+        : 'Не удалось подтвердить вход через Telegram. Закрой мини-приложение и открой его снова из бота.',
+      retry: true,
+      retryLabel: forbidden ? 'Проверить снова' : 'Повторить',
+      close: Boolean(tg && typeof tg.close === 'function'),
+    })
+  }
+  function showBlocked({ icon, title, text, retry, retryLabel, close }) {
+    boot.hidden = true
+    main.hidden = true
+    blocked.hidden = false
+    $('blockedIcon').textContent = icon || '🔒'
+    $('blockedTitle').textContent = title
+    $('blockedText').textContent = text
+    blockedRetry.hidden = !retry
+    blockedRetry.textContent = retryLabel || 'Повторить'
+    blockedClose.hidden = !close
+    state.phase = 'blocked'
+  }
+
+  async function loadBoard(game, { force = false } = {}) {
+    if (!force && state.boards[game] && !state.boardErrors[game]) return
+    if (state.boardLoading[game]) return
+    state.boardLoading[game] = true
+    state.boardErrors[game] = null
+    const token = ++state.boardRequests[game]
+    if (state.selected === game) renderAll()
+    try {
+      const result = await api('/api/games/leaderboard', { game })
+      if (token !== state.boardRequests[game]) return
+      state.boards[game] = { entries: Array.isArray(result.entries) ? result.entries : [], me: result.me || null }
+      state.boardErrors[game] = null
+    } catch (error) {
+      if (token !== state.boardRequests[game]) return
+      if (error.status === 401 || error.status === 403) {
+        state.boardLoading[game] = false
+        showBlockedFor(error)
+        return
+      }
+      state.boardErrors[game] = error.message || 'Не удалось загрузить рейтинг.'
+    } finally {
+      if (token === state.boardRequests[game]) {
+        state.boardLoading[game] = false
+        if (state.phase !== 'blocked' && state.phase !== 'boot') renderAll()
+      }
+    }
+  }
+
+  // ---------- игровые действия ----------
+  function onGameOver() {
+    if (state.phase !== 'playing') return
+    const game = state.selected
+    const score = currentGame().score
+    state.lastScore = score
+    state.phase = 'saving'
+    state.submitting = false
+    state.result = { score, best: Math.max(personalBest(game), score), improved: false, rank: null, error: '', retryable: false }
+    clearSteer()
+    tone(165, 0.22, 'sawtooth', 0.03, -80)
+    renderAll()
+    submitScore()
+  }
+
+  async function submitScore() {
+    if (!state.runId || !state.runGame || state.submitting) return
+    state.submitting = true
+    const game = state.runGame
+    const runId = state.runId
+    const score = state.lastScore
+    const seq = ++state.submitSeq
+    if (state.phase !== 'saving') {
+      state.phase = 'saving'
+      renderAll()
+    }
+    try {
+      const result = await api('/api/games/score', { game, score, runId })
+      if (seq !== state.submitSeq) return
+      state.runId = null
+      state.runGame = null
+      state.boards[game] = { entries: Array.isArray(result.entries) ? result.entries : [], me: result.me || null }
+      state.boardErrors[game] = null
+      state.result = {
+        score: result.score, best: result.best, improved: Boolean(result.improved),
+        rank: result.rank || null, error: '', retryable: false,
+      }
+      state.phase = 'over'
+      if (result.improved) {
+        tone(660, 0.1, 'triangle', 0.04)
+        window.setTimeout(() => tone(880, 0.12, 'triangle', 0.04), 110)
+        window.setTimeout(() => tone(1100, 0.16, 'triangle', 0.04), 230)
+      }
+      renderAll()
+    } catch (error) {
+      if (seq !== state.submitSeq) return
+      if (error.status === 401 || error.status === 403) {
+        showBlockedFor(error)
+        return
+      }
+      if (error.code === 'run_used') {
+        // Сервер уже учёл попытку (например, первый ответ потерялся в сети). Проверяем по рейтингу,
+        // что счёт действительно записан: «run_used» без записи не должен давать ложный рекорд.
+        try {
+          const board = await api('/api/games/leaderboard', { game })
+          if (seq !== state.submitSeq) return
+          state.boards[game] = { entries: Array.isArray(board.entries) ? board.entries : [], me: board.me || null }
+          state.boardErrors[game] = null
+          state.runId = null
+          state.runGame = null
+          const fresh = Number(board.me && board.me.best) || 0
+          if (fresh < score) {
+            state.result = {
+              score, best: fresh, improved: false, rank: null,
+              error: 'Результат этой попытки не сохранился. Сыграй ещё раз — всё получится.',
+              retryable: false,
+            }
+            state.phase = 'saveError'
+            renderAll()
+            loadBoard(game, { force: true })
+            return
+          }
+          state.result = {
+            score, best: fresh,
+            improved: score > 0 && score > state.bestBeforeRun && fresh >= score,
+            rank: (board.me && board.me.rank) || null,
+            error: '', retryable: false,
+          }
+          state.phase = 'over'
+          renderAll()
+          return
+        } catch (refreshError) {
+          if (seq !== state.submitSeq) return
+          if (refreshError.status === 401 || refreshError.status === 403) { showBlockedFor(refreshError); return }
+        }
+      }
+      const closed = ['too_fast', 'expired', 'invalid_run', 'run_mismatch', 'invalid_score', 'run_used'].includes(error.code)
+      if (closed) {
+        state.runId = null
+        state.runGame = null
+      }
+      state.result = {
+        score,
+        best: Math.max(personalBest(game), score),
+        improved: score > state.bestBeforeRun,
+        rank: null,
+        error: error.message || 'Не удалось сохранить результат.',
+        retryable: !closed,
+      }
+      state.phase = 'saveError'
+      renderAll()
+    } finally {
+      if (seq === state.submitSeq) state.submitting = false
+    }
+  }
+
+  async function beginRun() {
+    if (state.submitting || state.phase === 'starting') return
+    const game = state.selected
+    const seq = ++state.attemptSeq
+    clearSteer()
+    stopLoop()
+    state.runId = null
+    state.runGame = null
+    state.lastScore = 0
+    state.currentScore = 0
+    state.phase = 'starting'
+    state.result = { score: 0, best: 0, improved: false, rank: null, error: '', retryable: false }
+    currentGame().reset()
+    drawScene()
+    renderAll()
+    ensureAudio()
+    try {
+      const result = await api('/api/games/start', { game })
+      if (seq !== state.attemptSeq || state.selected !== game) return
+      state.runId = result.runId
+      state.runGame = game
+      state.bestBeforeRun = personalBest(game)
+      state.lastScore = 0
+      state.currentScore = 0
+      currentGame().reset()
+      state.phase = 'playing'
+      renderAll()
+      drawScene()
+      // Первый взмах — сразу при старте: у игрока есть время сориентироваться и нажать следующий.
+      if (game === 'flappy') flappy.flap()
+      startLoop()
+    } catch (error) {
+      if (seq !== state.attemptSeq) return
+      if (error.status === 401 || error.status === 403) {
+        showBlockedFor(error)
+        return
+      }
+      state.phase = 'startError'
+      state.result = { score: 0, best: 0, improved: false, rank: null, error: error.message || 'Попробуй ещё раз.', retryable: true }
+      renderAll()
+    }
+  }
+
+  function pauseGame() {
+    if (state.phase !== 'playing') return
+    stopLoop()
+    clearSteer()
+    state.phase = 'paused'
+    drawScene()
+    renderAll()
+  }
+  function resumeGame() {
+    if (state.phase !== 'paused') return
+    state.phase = 'playing'
+    renderAll()
+    startLoop()
+  }
+  function returnToMenu() {
+    if (state.phase === 'playing' || state.phase === 'paused') return
+    state.attemptSeq += 1
+    state.submitSeq += 1
+    state.submitting = false
+    state.runId = null
+    state.runGame = null
+    state.lastScore = 0
+    state.currentScore = 0
+    state.phase = 'menu'
+    clearSteer()
+    stopLoop()
+    currentGame().reset()
+    drawScene()
+    renderAll()
+  }
+  function selectGame(game, { focus } = {}) {
+    if (!GAME_META[game]) return
+    if (state.phase === 'starting' || state.phase === 'saving') return
+    if (game === state.selected) {
+      if (focus) { /* noop */ }
+      return
+    }
+    state.attemptSeq += 1
+    state.submitSeq += 1
+    state.submitting = false
+    state.runId = null
+    state.runGame = null
+    state.lastScore = 0
+    state.currentScore = 0
+    state.selected = game
+    state.phase = 'menu'
+    clearSteer()
+    stopLoop()
+    try { window.localStorage.setItem('games-selected', game) } catch { /* ignore */ }
+    currentGame().reset()
+    drawScene()
+    renderAll()
+    if (!state.boards[game] || state.boardErrors[game]) loadBoard(game, { force: true })
+    tone(520, 0.05, 'triangle', 0.025, 80)
+  }
+  function openMenuFromBlocked() {
+    if (!initData) {
+      showBlocked({
+        icon: '📱',
+        title: 'Откройте игру через Telegram',
+        text: 'Мини-приложение работает внутри Telegram: напиши боту /games или нажми «🎮 Игры» в меню. В обычном браузере вход недоступен.',
+        retry: false, close: false,
+      })
+      return
+    }
+    blocked.hidden = true
+    boot.hidden = true
+    main.hidden = false
+    state.phase = 'menu'
+    state.lastScore = 0
+    state.currentScore = 0
+    state.runId = null
+    state.runGame = null
+    state.submitting = false
+    for (const key of GAME_KEYS) { state.boardErrors[key] = null }
+    currentGame().reset()
+    renderAll()
+    window.requestAnimationFrame(() => { resizeCanvas(); drawScene() })
+    loadBoard(state.selected, { force: true })
+  }
+
+  // ---------- привязка интерфейса ----------
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => selectGame(tab.dataset.game))
+    tab.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+      event.preventDefault()
+      const index = GAME_KEYS.indexOf(state.selected)
+      const next = GAME_KEYS[(index + (event.key === 'ArrowRight' ? 1 : GAME_KEYS.length - 1)) % GAME_KEYS.length]
+      selectGame(next)
+      const node = $('tab-' + next)
+      if (node) node.focus()
+    })
+  }
+  pauseBtn.addEventListener('click', pauseGame)
+  refreshBtn.addEventListener('click', async () => {
+    if (state.boardLoading[state.selected]) return
+    refreshBtn.disabled = true
+    refreshBtn.textContent = '↻ Обновляю…'
+    await loadBoard(state.selected, { force: true })
+    refreshBtn.disabled = false
+    refreshBtn.textContent = '↻ Обновить'
+  })
+  blockedRetry.addEventListener('click', openMenuFromBlocked)
+  blockedClose.addEventListener('click', () => { try { tg && tg.close && tg.close() } catch { /* ignore */ } })
+
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(() => resizeCanvas())
+    observer.observe(stageWrap)
+  }
+  window.addEventListener('resize', resizeCanvas)
+  window.addEventListener('orientationchange', () => window.setTimeout(resizeCanvas, 120))
+
+  // ---------- старт ----------
+  try { tg && tg.ready && tg.ready() } catch { /* ignore */ }
+  try { tg && tg.expand && tg.expand() } catch { /* ignore */ }
+  try { tg && tg.disableVerticalSwipes && tg.disableVerticalSwipes() } catch { /* ignore */ }
+
+  let storedGame = 'doodle'
+  try {
+    const saved = window.localStorage.getItem('games-selected')
+    if (saved && GAME_META[saved]) storedGame = saved
+  } catch { storedGame = 'doodle' }
+  state.selected = storedGame
+
+  async function init() {
+    if (!initData) {
+      showBlocked({
+        icon: '📱',
+        title: 'Откройте игру через Telegram',
+        text: 'Мини-приложение работает внутри Telegram: напиши боту /games или нажми «🎮 Игры» в меню. В обычном браузере вход недоступен.',
+        retry: false, close: false,
+      })
+      return
+    }
+    boot.hidden = true
+    blocked.hidden = true
+    main.hidden = false
+    state.phase = 'menu'
+    state.currentScore = 0
+    currentGame().reset()
+    renderAll()
+    resizeCanvas()
+    drawScene()
+    await loadBoard(state.selected)
+  }
+  init()
+})()
+</script>
+</body>
+</html>
