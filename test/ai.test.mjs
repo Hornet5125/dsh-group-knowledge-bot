@@ -6,7 +6,7 @@ import {
 import { parseConfig } from '../src/config.mjs'
 import {
   buildFtsQuery, escapeLike, extractFirstUrl, normalizeTag, normalizeUrl, queryTerms, sanitizeFileName,
-  sha256Hex, splitText, stemRu, termCoverage, textSimilarity, truncateText,
+  escapeHtml, sha256Hex, splitHtml, splitText, stemRu, termCoverage, textSimilarity, truncateText,
 } from '../src/text.mjs'
 
 const VALID_RAW = JSON.stringify({
@@ -189,4 +189,33 @@ test('text helpers: splitting, truncation, URLs, file names, tags, LIKE escaping
   assert.equal(normalizeTag('***'), '')
   assert.equal(escapeLike('100%_\\'), '100\\%\\_\\\\')
   assert.equal(await sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+})
+
+test('HTML helpers: escape user text and split long markup without breaking tags', () => {
+  assert.equal(escapeHtml('a < b & c > d'), 'a &lt; b &amp; c &gt; d')
+  assert.equal(escapeHtml('<b>не тег</b>'), '&lt;b&gt;не тег&lt;/b&gt;')
+  assert.equal(escapeHtml(''), '')
+
+  const blocks = []
+  for (let index = 0; index < 120; index++) {
+    blocks.push(`<b>Заголовок ${index}</b>\nСтрока про лабу ${index} с «кавычками» и текстом.`)
+  }
+  const html = `<blockquote>${blocks.join('\n')}</blockquote>`
+  const parts = splitHtml(html, 700)
+  assert.ok(parts.length > 1, 'длинное сообщение разбито на части')
+  for (const part of parts) {
+    assert.ok(part.length <= 720, `часть не длиннее лимита с запасом: ${part.length}`)
+    assert.equal((part.match(/<blockquote>/gu) || []).length, (part.match(/<\/blockquote>/gu) || []).length,
+      'blockquote закрыт в каждой части')
+    assert.equal((part.match(/<b>/gu) || []).length, (part.match(/<\/b>/gu) || []).length,
+      'каждый <b> закрыт в своей части')
+    assert.doesNotMatch(part, /<\/?[a-z-]*$/u, 'часть не обрывается посреди тега')
+  }
+  const strip = value => value.replace(/<\/?(?:b|blockquote)>/gu, '')
+  assert.equal(
+    parts.map(strip).join('\n').replace(/\s+/gu, ' ').trim(),
+    strip(html).replace(/\s+/gu, ' ').trim(),
+    'при разбиении не потерян текст и не добавлено лишнего',
+  )
+  assert.deepEqual(splitHtml('  <b>коротко</b>  ', 100), ['<b>коротко</b>'])
 })

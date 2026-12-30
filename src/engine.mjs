@@ -3,7 +3,7 @@ import { dayKey, texts } from './config.mjs'
 import { buildClassifyInput, buildSearchText, fallbackCard } from './ai.mjs'
 import {
   buildFtsQuery, extractFirstUrl, normalizeUrl, queryTerms, sanitizeFileName,
-  sha256Hex, splitText, termCoverage, tokenize, truncateText,
+  escapeHtml, sha256Hex, splitHtml, splitText, termCoverage, tokenize, truncateText,
 } from './text.mjs'
 import { CONTACT_IMAGE_FILENAME, CONTACT_IMAGE_MIME, contactImageBytes } from './contact-image.mjs'
 import { formatEventLine, groundEventsToText, normalizeEvents } from './events.mjs'
@@ -200,14 +200,20 @@ export function createEngine({
 
   // ---------- Telegram helpers ----------
   async function sendMessage(chatId, text, options = {}) {
-    const parts = splitText(String(text ?? ''), L.maxReplyChars)
+    const html = options.parse_mode === 'HTML'
+    const parts = html
+      ? splitHtml(String(text ?? ''), L.maxReplyChars)
+      : splitText(String(text ?? ''), L.maxReplyChars)
     let last = null
-    for (const part of parts) {
+    for (let index = 0; index < parts.length; index++) {
+      const partOptions = { ...options }
+      // Клавиатуру показываем только под последней частью длинного сообщения.
+      if (index < parts.length - 1) delete partOptions.reply_markup
       last = await telegram.call('sendMessage', {
         chat_id: chatId,
-        text: part,
+        text: parts[index],
         link_preview_options: { is_disabled: true },
-        ...options,
+        ...partOptions,
       })
     }
     return last
@@ -331,33 +337,49 @@ export function createEngine({
     return { inline_keyboard: [[{ text: 'Отмена', callback_data: 'contact:cancel' }]] }
   }
 
+  /** Главное меню в личке: кнопки-разделы вместо длинного списка команд. */
+  function mainMenuKeyboard() {
+    return {
+      inline_keyboard: [
+        [{ text: '📚 Последние', callback_data: 'menu:recent' }, { text: '📅 Даты', callback_data: 'menu:dates' }],
+        [{ text: '🗂 Все файлы', callback_data: 'menu:files' }, { text: '🗜 Экспорт', callback_data: 'menu:export' }],
+        [{ text: '✉️ Написать нам', callback_data: 'menu:contact' }, { text: '❓ Помощь', callback_data: 'menu:help' }],
+      ],
+    }
+  }
+
+  function menuBackKeyboard() {
+    return { inline_keyboard: [[{ text: '🏠 В меню', callback_data: 'menu:home' }]] }
+  }
+
   /**
    * Картинка + подпись одним сообщением. Если Telegram не принял фото,
    * текст с кнопкой всё равно уходит — возможность написать нам не теряется.
    */
-  async function sendContactPhoto(chatId, caption, replyMarkup) {
+  async function sendContactPhoto(chatId, caption, replyMarkup, options = {}) {
     try {
       await telegram.callMultipart('sendPhoto', {
         chat_id: chatId,
         caption,
         reply_markup: replyMarkup,
+        ...options,
       }, 'photo', { bytes: contactImageBytes(), filename: CONTACT_IMAGE_FILENAME, mime: CONTACT_IMAGE_MIME })
       return true
     } catch (error) {
       warn('contact photo send failed', { error: String(error?.name || 'Error') })
       try {
-        await sendMessage(chatId, caption, { reply_markup: replyMarkup })
+        await sendMessage(chatId, caption, { reply_markup: replyMarkup, ...options })
       } catch { /* пользователь недоступен */ }
       return false
     }
   }
 
   async function sendAccessInfo(chatId, userId) {
-    await sendContactPhoto(chatId, T.accessDenied(userId), accessKeyboard())
+    await sendContactPhoto(chatId, T.accessDenied(userId), accessKeyboard(), { parse_mode: 'HTML' })
   }
 
   async function sendContactPrompt(chatId, denied) {
-    await sendContactPhoto(chatId, T.contactPrompt({ denied }), contactCancelKeyboard())
+    await sendContactPhoto(chatId, T.contactPrompt({ denied }), contactCancelKeyboard(), { parse_mode: 'HTML' })
   }
 
   async function getActiveContactSession(chatId) {
@@ -417,9 +439,9 @@ export function createEngine({
       await store.markContactDeliveryFailed(id).catch(() => {})
       return { delivered: false, recipients: 0 }
     }
-    const who = `${displayName(from)}${from.username ? ` (@${from.username})` : ''} · ID ${userId}`
+    const who = escapeHtml(`${displayName(from)}${from.username ? ` (@${from.username})` : ''} · ID ${userId}`)
     const label = contactKindLabel(kind)
-    const replyHint = `Ответить автору: /reply ${id} <текст>\nВсе входящие: /inbox`
+    const replyHint = `Ответить автору: /reply ${id} &lt;текст&gt;\nВсе входящие: /inbox`
     let delivered = 0
     let firstMessageId = null
 
@@ -428,7 +450,8 @@ export function createEngine({
         try {
           const result = await sendMessage(
             recipientId,
-            `📨 Сообщение №${id}\nОт: ${who}\n\n${content}\n\n— — —\n${replyHint}`,
+            `📨 <b>Сообщение №${id}</b>\nОт: ${who}\n\n${escapeHtml(content)}\n\n— — —\n${replyHint}`,
+            { parse_mode: 'HTML' },
           )
           if (firstMessageId == null) firstMessageId = Number(result?.message_id) || null
           delivered++
@@ -441,7 +464,8 @@ export function createEngine({
       try {
         const headerResult = await sendMessage(
           recipientId,
-          `📨 Сообщение №${id}\nОт: ${who}\nТип: ${label}\n\n${replyHint}`,
+          `📨 <b>Сообщение №${id}</b>\nОт: ${who}\nТип: ${label}\n\n${replyHint}`,
+          { parse_mode: 'HTML' },
         )
         if (firstMessageId == null) firstMessageId = Number(headerResult?.message_id) || null
         try {
@@ -454,7 +478,7 @@ export function createEngine({
         } catch {
           // Шапка уже ушла; дублируем содержимое текстом, чтобы сообщение не потерялось.
           try {
-            await sendMessage(recipientId, `Содержимое сообщения №${id} (${label}):\n${content}`)
+            await sendMessage(recipientId, `Содержимое сообщения №${id} (${label}):\n${escapeHtml(content)}`, { parse_mode: 'HTML' })
             delivered++
           } catch {
             warn('contact fallback delivery failed', { contactId: id })
@@ -530,7 +554,7 @@ export function createEngine({
     }
     await store.clearContactSession(chatId).catch(() => {})
     info('contact message received', { contactId: id, delivered })
-    await sendMessage(chatId, T.contactForwarded(id, delivered))
+    await sendMessage(chatId, T.contactForwarded(id, delivered), { parse_mode: 'HTML' })
   }
 
   async function startContactMode(chatId, denied) {
@@ -676,15 +700,15 @@ export function createEngine({
     }
     const who = contactAuthorLabel(message)
     try {
-      await sendMessage(String(message.chat_id), T.contactReplyToSender(id, replyText))
+      await sendMessage(String(message.chat_id), T.contactReplyToSender(id, replyText), { parse_mode: 'HTML' })
     } catch {
       warn('contact reply failed', { contactId: id })
-      await sendMessage(chatId, T.contactReplyFailed(id, who))
+      await sendMessage(chatId, T.contactReplyFailed(id, who), { parse_mode: 'HTML' })
       return
     }
     await store.markContactReplied(id, replyText, nowMs()).catch(() => {})
     info('contact reply sent', { contactId: id })
-    await sendMessage(chatId, T.contactReplySent(id, who))
+    await sendMessage(chatId, T.contactReplySent(id, who), { parse_mode: 'HTML' })
   }
 
   // ---------- quotas ----------
@@ -694,28 +718,34 @@ export function createEngine({
 
   // ---------- card formatting ----------
   function buildCardHeader(material) {
-    const lines = [`#${material.id} — ${material.title || 'Без названия'}`, `Полка: ${material.category_path || 'Без категории'}`]
+    const lines = [
+      `<b>#${material.id} — ${escapeHtml(material.title || 'Без названия')}</b>`,
+      `📁 Полка: ${escapeHtml(material.category_path || 'Без категории')}`,
+    ]
     const body = String(material.summary || material.description || '').trim()
-    if (body) lines.push('', body)
+    if (body) lines.push('', escapeHtml(body))
     for (const event of material.events || []) {
       const line = formatEventLine(event)
-      if (line) lines.push(line)
+      if (line) lines.push(escapeHtml(line))
     }
-    if (material.tags?.length) lines.push('', `Теги: ${tagLine(material.tags)}`)
+    if (material.tags?.length) lines.push('', `🏷 Теги: ${escapeHtml(tagLine(material.tags))}`)
     return lines.join('\n')
   }
 
   function formatNoteText(material) {
-    const lines = [`#${material.id} — ${material.title || 'Без названия'}`, `Полка: ${material.category_path || 'Без категории'}`]
-    if (material.summary) lines.push('', material.summary)
+    const lines = [
+      `<b>#${material.id} — ${escapeHtml(material.title || 'Без названия')}</b>`,
+      `📁 Полка: ${escapeHtml(material.category_path || 'Без категории')}`,
+    ]
+    if (material.summary) lines.push('', escapeHtml(material.summary))
     const content = String(material.content || '').trim()
-    if (material.kind === 'link' && material.url && !content.includes(material.url)) lines.push('', `Ссылка: ${material.url}`)
-    if (content) lines.push('', content)
+    if (material.kind === 'link' && material.url && !content.includes(material.url)) lines.push('', `🔗 Ссылка: ${escapeHtml(material.url)}`)
+    if (content) lines.push('', escapeHtml(content))
     for (const event of material.events || []) {
       const line = formatEventLine(event)
-      if (line) lines.push(line)
+      if (line) lines.push(escapeHtml(line))
     }
-    if (material.tags?.length) lines.push('', `Теги: ${tagLine(material.tags)}`)
+    if (material.tags?.length) lines.push('', `🏷 Теги: ${escapeHtml(tagLine(material.tags))}`)
     return lines.join('\n')
   }
 
@@ -723,13 +753,13 @@ export function createEngine({
     const events = (material.events || []).map(event => formatEventLine(event)).filter(Boolean)
     const summary = String(material.summary || '').trim()
     if (events.length) {
-      const lines = [`Коротко: ${events.join('; ')}`]
-      if (summary && !events.some(line => line.includes(summary))) lines.push('', summary)
+      const lines = [`Коротко: ${escapeHtml(events.join('; '))}`]
+      if (summary && !events.some(line => line.includes(summary))) lines.push('', escapeHtml(summary))
       return lines.join('\n')
     }
-    if (summary) return `Коротко: ${summary}`
+    if (summary) return `Коротко: ${escapeHtml(summary)}`
     const excerpt = truncateText(material.description || material.content || '', 400)
-    return excerpt ? `Коротко: ${excerpt}` : 'Вот что есть в базе по этой теме.'
+    return excerpt ? `Коротко: ${escapeHtml(excerpt)}` : 'Вот что есть в базе по этой теме.'
   }
 
   // ---------- delivery (R2 only as fallback, no public URLs) ----------
@@ -737,7 +767,11 @@ export function createEngine({
     const isPhoto = file.kind === 'photo'
     const method = isPhoto ? 'sendPhoto' : 'sendDocument'
     const field = isPhoto ? 'photo' : 'document'
-    const base = { chat_id: chatId, caption: caption || undefined }
+    const base = {
+      chat_id: chatId,
+      caption: caption || undefined,
+      ...(caption ? { parse_mode: 'HTML' } : {}),
+    }
     try {
       await telegram.call(method, { ...base, [field]: file.file_id })
       return
@@ -761,7 +795,7 @@ export function createEngine({
       ...(index === 0 && caption ? { caption } : {}),
     }))
     try {
-      await telegram.call('sendMediaGroup', { chat_id: chatId, media })
+      await telegram.call('sendMediaGroup', { chat_id: chatId, media, ...(caption ? { parse_mode: 'HTML' } : {}) })
       return
     } catch {
       warn('sendMediaGroup failed, sending files one by one', { materialId: material.id })
@@ -789,7 +823,7 @@ export function createEngine({
       const caption = clipPreserve(buildCardHeader({ ...material, files }), L.maxCaptionChars)
       await sendFiles(chatId, { ...material, files }, caption)
     } else {
-      await sendMessage(chatId, formatNoteText(material))
+      await sendMessage(chatId, formatNoteText(material), { parse_mode: 'HTML' })
     }
     return true
   }
@@ -920,7 +954,7 @@ export function createEngine({
     if (material.ai_status === 'failed') text += `\n\n${T.cardNotes.aiFailed(material.id)}`
     else if (material.ai_status === 'skipped') text += `\n\n${T.cardNotes.aiSkipped(material.id)}`
     if (extra) text += `\n\n${extra}`
-    await sendMessage(chatId, text)
+    await sendMessage(chatId, text, { parse_mode: 'HTML' })
   }
 
   async function notifySubscribersSafe(material) {
@@ -944,7 +978,12 @@ export function createEngine({
         }
         if (!allowed) continue
         try {
-          await telegram.call('sendMessage', { chat_id: subscriberId, text, link_preview_options: { is_disabled: true } })
+          await telegram.call('sendMessage', {
+            chat_id: subscriberId,
+            text,
+            link_preview_options: { is_disabled: true },
+            parse_mode: 'HTML',
+          })
         } catch {
           warn('notification delivery failed', { chatId: subscriberId, materialId: material.id })
         }
@@ -1603,11 +1642,11 @@ export function createEngine({
       const lines = [
         buildAnswer(best),
         '',
-        `Источник: #${best.id} — «${best.title}»`,
-        `Полка: ${best.category_path || 'Без категории'}`,
+        `📌 Источник: #${best.id} — «${escapeHtml(best.title)}»`,
+        `📁 Полка: ${escapeHtml(best.category_path || 'Без категории')}`,
       ]
       if (others.length) lines.push('', T.otherResults(others))
-      await sendMessage(chatId, lines.join('\n'))
+      await sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' })
       try {
         await deliverMaterial(chatId, best)
       } catch {
@@ -1626,7 +1665,7 @@ export function createEngine({
     if (others.length) {
       let otherText = T.otherResults(others)
       if (note) otherText += `\n\n${note}`
-      await sendMessage(chatId, otherText)
+      await sendMessage(chatId, otherText, { parse_mode: 'HTML' })
     }
   }
 
@@ -1789,13 +1828,13 @@ export function createEngine({
     const shown = rows.slice(0, 40)
     const lines = [includePast ? T.datesAllTitle : T.datesTitle]
     for (const { event, material } of shown) {
-      lines.push(`• ${formatEventLine(event)} — #${material.id} «${material.title}»`)
+      lines.push(`• <b>${escapeHtml(formatEventLine(event))}</b> — #${material.id} «${escapeHtml(material.title || 'Без названия')}»`)
     }
     const undatedShown = undated.slice(0, 20)
     if (undatedShown.length) {
       lines.push('', T.datesUndatedTitle)
       for (const { event, material } of undatedShown) {
-        lines.push(`• ${formatEventLine(event)} — #${material.id} «${material.title}»`)
+        lines.push(`• <b>${escapeHtml(formatEventLine(event))}</b> — #${material.id} «${escapeHtml(material.title || 'Без названия')}»`)
       }
     }
     const hidden = (rows.length - shown.length) + (undated.length - undatedShown.length)
@@ -1804,7 +1843,7 @@ export function createEngine({
     return { text: lines.join('\n'), count: rows.length + undated.length }
   }
 
-  async function handleDates(chatId, args) {
+  async function handleDates(chatId, args, { withMenu = false } = {}) {
     let materials
     try {
       materials = await store.listAllMaterials()
@@ -1814,10 +1853,14 @@ export function createEngine({
     }
     const includePast = /^(все|all|прошедшие)$/iu.test(String(args || '').trim())
     const { text } = buildDatesMessage(materials, { includePast })
-    await sendMessage(chatId, text)
+    await sendMessage(chatId, text, {
+      parse_mode: 'HTML',
+      ...(withMenu ? { reply_markup: menuBackKeyboard() } : {}),
+    })
   }
 
-  async function handleFiles(chatId) {
+  async function handleFiles(chatId, { withMenu = false } = {}) {
+    const menu = withMenu ? { reply_markup: menuBackKeyboard() } : {}
     let materials
     try {
       materials = await store.listAllMaterials()
@@ -1826,12 +1869,12 @@ export function createEngine({
       return
     }
     if (!materials.length) {
-      await sendMessage(chatId, T.filesEmpty)
+      await sendMessage(chatId, T.filesEmpty, menu)
       return
     }
     const listing = buildListing(materials, { generatedAt: nowMs(), utcOffsetHours: L.utcOffsetHours })
     if (listing.length <= L.maxReplyChars - 100) {
-      await sendMessage(chatId, listing)
+      await sendMessage(chatId, listing, menu)
       return
     }
     const fileCount = materials.reduce((sum, material) => sum + (material.files?.length || 0), 0)
@@ -1840,6 +1883,7 @@ export function createEngine({
       await telegram.callMultipart('sendDocument', {
         chat_id: chatId,
         caption: T.filesFileCaption(materials.length, fileCount),
+        ...menu,
       }, 'document', {
         bytes: new TextEncoder().encode(listing),
         filename,
@@ -1980,9 +2024,9 @@ export function createEngine({
     else if (outcome === 'skipped') note = T.cardNotes.describeQuota
     else if (updated.ai_status === 'ok') note = T.cardNotes.describeAiFailed
     else note = T.cardNotes.describeFallback(id)
-    let text = `Описание обновлено.\n\n${buildCardHeader(updated)}`
+    let text = `✅ <b>Описание обновлено.</b>\n\n${buildCardHeader(updated)}`
     if (note) text += `\n\n${note}`
-    await sendMessage(chatId, text)
+    await sendMessage(chatId, text, { parse_mode: 'HTML' })
   }
 
   function parseTarget(arg) {
@@ -2116,10 +2160,11 @@ export function createEngine({
     const isAdmin = Boolean(adminId) && userId === adminId
     switch (command.name) {
       case 'start':
-        await sendMessage(chatId, T.welcome(role))
+      case 'menu':
+        await sendMessage(chatId, T.welcome(role), { parse_mode: 'HTML', reply_markup: mainMenuKeyboard() })
         return
       case 'help':
-        await sendMessage(chatId, T.help({ role, group: false }))
+        await sendMessage(chatId, T.help({ role, group: false }), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
         return
       case 'cancel':
         await cancelPending(chatId)
@@ -2131,11 +2176,11 @@ export function createEngine({
         await handleGet(chatId, command.args)
         return
       case 'dates':
-        await handleDates(chatId, command.args)
+        await handleDates(chatId, command.args, { withMenu: true })
         return
       case 'files':
       case 'list':
-        await handleFiles(chatId)
+        await handleFiles(chatId, { withMenu: true })
         return
       case 'export':
         await handleExport(chatId)
@@ -2210,7 +2255,7 @@ export function createEngine({
     if (command.name === 'cancel') {
       if (session) {
         await store.clearContactSession(chatId).catch(() => {})
-        await sendMessage(chatId, T.contactCancelled)
+        await sendMessage(chatId, T.contactCancelled, { parse_mode: 'HTML' })
         return
       }
       if (!access.allowed) {
@@ -2292,14 +2337,14 @@ export function createEngine({
     if (!command) return // в группе не встреваем в обычную переписку
     if (!mentionMatches(command.mention)) return
     if (!groupChatId) {
-      if (command.name === 'help') await sendMessage(chatId, T.help({ group: true }))
+      if (command.name === 'help') await sendMessage(chatId, T.help({ group: true }), { parse_mode: 'HTML' })
       else if (command.name === 'pull' || command.name === 'recent') await sendMessage(chatId, T.groupNotConfigured)
       return
     }
     if (chatId !== groupChatId) return // настроен только один доверенный групповой чат
     switch (command.name) {
       case 'help':
-        await sendMessage(chatId, T.help({ group: true }))
+        await sendMessage(chatId, T.help({ group: true }), { parse_mode: 'HTML' })
         return
       case 'recent':
         await handleRecent(chatId)
@@ -2327,13 +2372,12 @@ export function createEngine({
     const userId = String(from?.id ?? '')
     // Telegram ждёт ответ на callback, иначе кнопка «крутится». Ошибка ответа не критична.
     try { await telegram.call('answerCallbackQuery', { callback_query_id: query.id }) } catch { /* не критично */ }
-    if (!data.startsWith('contact:') || !from || from.is_bot || !chatId) return
+    if ((!data.startsWith('contact:') && !data.startsWith('menu:')) || !from || from.is_bot || !chatId) return
     if (query?.message?.chat?.type !== 'private' || chatId !== userId) return
 
     // Кнопка нажата — предыдущий экран (картинка с кнопкой, запрос «Отмена») убирается,
     // вместо него появляется следующий. Так меню не размножается в переписке.
     await purgeBotMessages(chatId)
-    const action = data.slice('contact:'.length)
     let user
     try {
       user = await store.ensureUser(userId, from, nowMs())
@@ -2341,13 +2385,50 @@ export function createEngine({
       return
     }
     const access = await resolveAccess(userId, user)
-    if (action === 'start') {
-      await startContactMode(chatId, !access.allowed)
+
+    if (data.startsWith('contact:')) {
+      const action = data.slice('contact:'.length)
+      if (action === 'start') {
+        await startContactMode(chatId, !access.allowed)
+        return
+      }
+      if (action === 'cancel') {
+        await store.clearContactSession(chatId).catch(() => {})
+        await sendMessage(chatId, T.contactCancelled, { parse_mode: 'HTML' })
+      }
       return
     }
-    if (action === 'cancel') {
-      await store.clearContactSession(chatId).catch(() => {})
-      await sendMessage(chatId, T.contactCancelled)
+
+    // Главное меню: кнопки открывают разделы, а не перерисовывают меню заново.
+    if (!access.allowed) {
+      await sendAccessInfo(chatId, userId)
+      return
+    }
+    const action = data.slice('menu:'.length)
+    switch (action) {
+      case 'home':
+        await sendMessage(chatId, T.welcome(access.role), { parse_mode: 'HTML', reply_markup: mainMenuKeyboard() })
+        return
+      case 'help':
+        await sendMessage(chatId, T.help({ role: access.role, group: false }), { parse_mode: 'HTML', reply_markup: menuBackKeyboard() })
+        return
+      case 'recent':
+        await handleRecent(chatId)
+        return
+      case 'dates':
+        await handleDates(chatId, '', { withMenu: true })
+        return
+      case 'files':
+        await handleFiles(chatId, { withMenu: true })
+        return
+      case 'export':
+        await handleExport(chatId)
+        return
+      case 'contact':
+        await startContactMode(chatId, false)
+        return
+      default:
+        await sendMessage(chatId, T.unknownCommand)
     }
   }
 

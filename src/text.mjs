@@ -162,6 +162,64 @@ export function splitText(value, max = 3800) {
   return parts.filter(Boolean)
 }
 
+/** Экранирование текста для parse_mode HTML: пользовательский контент не должен ломать разметку. */
+export function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+}
+
+/** Стек открытых тегов в куске HTML — чтобы при разбиении закрыть их и открыть заново. */
+function openHtmlTags(fragment) {
+  const stack = []
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?>/gu
+  let match
+  while ((match = tagRe.exec(fragment))) {
+    const full = match[0]
+    const name = match[1].toLowerCase()
+    if (full.startsWith('</')) {
+      const index = stack.map(item => item.name).lastIndexOf(name)
+      if (index >= 0) stack.splice(index, 1)
+      continue
+    }
+    if (!full.endsWith('/>')) stack.push({ name, open: full })
+  }
+  return stack
+}
+
+/**
+ * Разбиение HTML-сообщения на части ≤ max. В отличие от splitText не разрывает теги:
+ * закрывает открытые теги в конце части и заново открывает их в начале следующей.
+ * Подходит для простой разметки без пользовательских атрибутов (b, i, u, s, code, pre, blockquote).
+ */
+export function splitHtml(value, max = 3800) {
+  const source = String(value ?? '').trim()
+  if (!source) return ['']
+  if (source.length <= max) return [source]
+  const parts = []
+  let remaining = source
+  let guard = 0
+  while (remaining.length > max && guard++ < 100) {
+    let cut = remaining.lastIndexOf('\n\n', max)
+    if (cut < max * 0.5) cut = remaining.lastIndexOf('\n', max)
+    if (cut < max * 0.5) cut = remaining.lastIndexOf(' ', max)
+    if (cut < 1) cut = max
+    // Точка разреза не должна попасть внутрь тега.
+    const lt = remaining.lastIndexOf('<', cut - 1)
+    const gt = remaining.lastIndexOf('>', cut - 1)
+    if (lt > gt) cut = lt > 0 ? lt : max
+    const head = remaining.slice(0, cut).trimEnd()
+    const stack = openHtmlTags(head)
+    const closing = stack.slice().reverse().map(tag => `</${tag.name}>`).join('')
+    const opening = stack.map(tag => tag.open).join('')
+    parts.push(head + closing)
+    remaining = (opening + remaining.slice(cut).trimStart()).trimStart()
+  }
+  if (remaining) parts.push(remaining)
+  return parts.filter(Boolean)
+}
+
 /** Убирает управляющие символы и опасные для имени файла символы. В R2 ключ всё равно по sha256. */
 export function sanitizeFileName(value, fallback = 'file') {
   const name = String(value ?? '')

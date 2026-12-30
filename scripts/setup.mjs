@@ -59,27 +59,40 @@ const me = await call('getMe')
 
 await call('setMyCommands', {
   commands: [
-    { command: 'start', description: 'Приветствие и что я умею' },
-    { command: 'help', description: 'Все команды и права' },
-    { command: 'recent', description: 'Последние материалы' },
-    { command: 'get', description: 'Прислать материал по номеру' },
-    { command: 'dates', description: 'Зачёты, экзамены и дедлайны из архива' },
-    { command: 'files', description: 'Листинг файлов: теги, назначение, даты' },
-    { command: 'export', description: 'Скачать всю базу ZIP-архивом' },
-    { command: 'add', description: 'Добавить заметку или ссылку (авторы)' },
-    { command: 'notify', description: 'Уведомления о новинках: on / off' },
-    { command: 'contact', description: 'Написать нам: вопрос, просьба, доступ' },
-    { command: 'inbox', description: 'Сообщения от людей вне белого списка' },
+    { command: 'start', description: '🏠 Приветствие и меню' },
+    { command: 'menu', description: '🧭 Открыть меню разделов' },
+    { command: 'help', description: '❓ Все команды и права' },
+    { command: 'recent', description: '📚 Последние материалы' },
+    { command: 'dates', description: '📅 Зачёты, экзамены и дедлайны' },
+    { command: 'files', description: '🗂 Листинг всех файлов' },
+    { command: 'export', description: '🗜 Скачать архив ZIP' },
+    { command: 'add', description: '➕ Добавить заметку или ссылку (авторы)' },
+    { command: 'notify', description: '🔔 Уведомления о новинках: on / off' },
+    { command: 'contact', description: '✉️ Написать нам' },
+    { command: 'inbox', description: '📥 Входящие сообщения' },
   ],
 })
 await call('setMyCommands', {
   scope: { type: 'all_group_chats' },
   commands: [
-    { command: 'pull', description: 'Найти и прислать материал' },
-    { command: 'recent', description: 'Последние материалы' },
-    { command: 'dates', description: 'Ближайшие зачёты, экзамены и дедлайны' },
-    { command: 'help', description: 'Справка по командам в группе' },
+    { command: 'pull', description: '🔍 Найти и прислать материал' },
+    { command: 'recent', description: '📚 Последние материалы' },
+    { command: 'dates', description: '📅 Ближайшие зачёты и дедлайны' },
+    { command: 'help', description: '❓ Справка по командам в группе' },
   ],
+})
+// Краткое и полное описание показываются в профиле бота до нажатия «Start».
+await call('setMyDescription', {
+  description: [
+    'Архив группы — общая база знаний в Telegram: конспекты, условия лабораторных, файлы и даты зачётов и экзаменов.',
+    '',
+    'Просто напиши вопрос словами — бот найдёт нужный материал или ответит по нему. Авторы могут добавлять новое.',
+    '',
+    'Открой /start — там короткое меню разделов.',
+  ].join('\n'),
+})
+await call('setMyShortDescription', {
+  short_description: 'Архив группы: материалы, даты и ответы на вопросы — в одном месте.',
 })
 await call('setWebhook', {
   url: `${workerUrl}/telegram/webhook`,
