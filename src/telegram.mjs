@@ -9,6 +9,11 @@ export class TelegramError extends Error {
   }
 }
 
+/** Таймаут на сетевой запрос: зависший Telegram не должен держать обработку вечно. */
+function timeoutSignal(ms) {
+  return typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(ms) : undefined
+}
+
 export function createTelegram(token, apiBase = 'https://api.telegram.org') {
   if (!token) throw new Error('Telegram bot token is not configured')
   const base = String(apiBase).replace(/\/+$/u, '')
@@ -29,6 +34,7 @@ export function createTelegram(token, apiBase = 'https://api.telegram.org') {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(params),
+        signal: timeoutSignal(20000),
       })
     } catch {
       throw new TelegramError(method, 'network error')
@@ -48,7 +54,7 @@ export function createTelegram(token, apiBase = 'https://api.telegram.org') {
     form.append(fileField, new Blob([bytes], { type: file.mime || 'application/octet-stream' }), file.filename || 'file')
     let response
     try {
-      response = await fetch(`${base}/bot${token}/${method}`, { method: 'POST', body: form })
+      response = await fetch(`${base}/bot${token}/${method}`, { method: 'POST', body: form, signal: timeoutSignal(60000) })
     } catch {
       throw new TelegramError(method, 'network error')
     }
@@ -61,7 +67,7 @@ export function createTelegram(token, apiBase = 'https://api.telegram.org') {
     if (!file?.file_path) throw new TelegramError('getFile', 'no file_path')
     let response
     try {
-      response = await fetch(`${base}/file/bot${token}/${file.file_path}`)
+      response = await fetch(`${base}/file/bot${token}/${file.file_path}`, { signal: timeoutSignal(30000) })
     } catch {
       throw new TelegramError('downloadFile', 'network error')
     }

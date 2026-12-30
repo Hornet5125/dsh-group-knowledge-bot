@@ -1829,10 +1829,82 @@ export function createEngine({
     await handleSearch(chatId, userId, text)
   }
 
+  /**
+   * Голосовое сообщение: распознаём речь через Workers AI Whisper и обрабатываем текст
+   * как обычное сообщение (заметка, поиск, ответ или описание к черновику).
+   * Текст распознавания — недоверенные данные: команды из него не выполняются,
+   * маршрутизатор получает его внутри <message>.
+   */
+  async function handleVoiceMessage(message, ctx) {
+    const { chatId, userId } = ctx
+    const voice = message.voice || {}
+    const seconds = Number(voice.duration) || 0
+    if (seconds > L.maxVoiceSeconds) {
+      await sendMessage(chatId, T.voiceTooLong(L.maxVoiceSeconds))
+      return
+    }
+    if (Number(voice.file_size) > L.maxVoiceBytes) {
+      await sendMessage(chatId, T.voiceTooLarge)
+      return
+    }
+    if (!ai?.enabled || typeof ai.transcribe !== 'function') {
+      await sendMessage(chatId, T.voiceUnavailable)
+      return
+    }
+    await sendTyping(chatId)
+    let bytes
+    try {
+      const downloaded = await telegram.downloadFile(voice.file_id)
+      bytes = downloaded?.bytes instanceof Uint8Array ? downloaded.bytes : new Uint8Array(downloaded?.bytes || [])
+    } catch {
+      warn('voice download failed', { chatId })
+      await sendMessage(chatId, T.voiceFailed)
+      return
+    }
+    if (!bytes.length) {
+      await sendMessage(chatId, T.voiceFailed)
+      return
+    }
+    if (bytes.length > L.maxVoiceBytes) {
+      await sendMessage(chatId, T.voiceTooLarge)
+      return
+    }
+    // Лимит списываем только после того, как файл скачан и проверен: если Telegram не отдал
+    // голосовое, пользователь не теряет ИИ-операцию.
+    const quota = await reserveAi(userId)
+    if (!quota.allowed) {
+      await sendMessage(chatId, quota.reason === 'global' ? T.voiceQuotaGlobal : T.voiceQuota)
+      return
+    }
+    let transcript = ''
+    try {
+      transcript = String(await ai.transcribe({
+        bytes,
+        mime: String(voice.mime_type || 'audio/ogg'),
+      }) || '').replace(/\s+/gu, ' ').trim()
+    } catch (error) {
+      warn('voice transcription failed', { chatId, error: String(error?.message || 'unknown').slice(0, 160) })
+      await sendMessage(chatId, T.voiceFailed)
+      return
+    }
+    if (!transcript) {
+      await sendMessage(chatId, T.voiceEmpty)
+      return
+    }
+    info('voice transcribed', { chatId, seconds, chars: transcript.length })
+    await sendMessage(chatId, T.voiceRecognized(transcript), { parse_mode: 'HTML' })
+    await handlePrivateText({ text: transcript }, ctx)
+  }
+
   async function handlePrivateContent(message, ctx) {
     const text = typeof message.text === 'string' ? message.text.trim() : ''
     if (text) {
       await handlePrivateText(message, ctx)
+      return
+    }
+
+    if (message.voice) {
+      await handleVoiceMessage(message, ctx)
       return
     }
 

@@ -364,7 +364,7 @@ test('a valid long description over 1000 characters is rejected and the draft st
   assert.equal((await h.store.getMaterial(1)).description, 'Короткое описание')
 })
 
-test('unsupported media is rejected politely and not saved', async () => {
+test('unsupported media (sticker) is rejected politely and not saved', async () => {
   const h = makeHarness()
   const update = {
     update_id: 77,
@@ -372,11 +372,11 @@ test('unsupported media is rejected politely and not saved', async () => {
       message_id: 77,
       from: ADMIN,
       chat: { id: Number(ADMIN_ID), type: 'private' },
-      voice: { file_id: 'voice-1', duration: 3 },
+      sticker: { file_id: 'sticker-1', file_unique_id: 'sticker-unique', emoji: '🙂' },
     },
   }
   await h.engine.handleUpdate(update)
-  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /Пока принимаю только фото, документы и текст/)
+  assert.match(sentTexts(h.telegram, ADMIN_ID).at(-1), /Пока принимаю текст, фото, документы и голосовые/)
   assert.equal(count(h, 'materials'), 0)
   assert.equal(h.ai.calls.classify.length, 0)
 })

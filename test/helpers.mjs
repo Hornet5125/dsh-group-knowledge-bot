@@ -176,13 +176,16 @@ export function createFakeAi() {
   const smallTalk = /^(привет|здравствуйте|хай|добрый\s+(?:день|вечер)|как\s+дела|как\s+ты|спасибо|благодарю|пока|до\s+свидания)(?=\s|$|[,.!?;:])/iu
   const ai = {
     enabled: true,
-    calls: { classify: [], embed: [], describe: [], route: [], chat: [] },
+    calls: { classify: [], embed: [], describe: [], route: [], chat: [], transcribe: [] },
     cards: [],
     failClassify: false,
     failEmbed: false,
     failRoute: false,
     failChat: false,
+    failTranscribe: false,
     attachmentHint: null,
+    voiceText: '',
+    transcriber: null,
     classifier: null,
     embedder: null,
     router: null,
@@ -194,6 +197,7 @@ export function createFakeAi() {
       ai.calls.describe.length = 0
       ai.calls.route.length = 0
       ai.calls.chat.length = 0
+      ai.calls.transcribe.length = 0
     },
 
     async classify(input) {
@@ -234,6 +238,13 @@ export function createFakeAi() {
       if (!ai.attachmentHint) throw new Error('attachment conversion is not available')
       if (ai.attachmentHint instanceof Error) throw ai.attachmentHint
       return ai.attachmentHint
+    },
+
+    async transcribe({ bytes, mime } = {}) {
+      ai.calls.transcribe.push({ bytes, mime })
+      if (ai.failTranscribe) throw new Error('transcription is unavailable')
+      if (ai.transcriber) return ai.transcriber(bytes, mime)
+      return ai.voiceText
     },
   }
   return ai
@@ -331,6 +342,21 @@ function updateOf(message) {
 
 export function privateText(text, from, chatId = from.id, messageId = 1) {
   return updateOf({ message_id: messageId, from, chat: { id: Number(chatId), type: 'private' }, text })
+}
+
+export function privateVoice(from, { fileId, duration = 5, size = 0, chatId = from.id, messageId = 3 } = {}) {
+  return updateOf({
+    message_id: messageId,
+    from,
+    chat: { id: Number(chatId), type: 'private' },
+    voice: {
+      file_id: fileId,
+      file_unique_id: `${fileId}-unique`,
+      duration,
+      mime_type: 'audio/ogg',
+      ...(size ? { file_size: size } : {}),
+    },
+  })
 }
 
 export function privatePhoto(from, { fileId, caption, mediaGroupId, fileUniqueId = '', size = 100, chatId = from.id } = {}) {

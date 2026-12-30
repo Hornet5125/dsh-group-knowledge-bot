@@ -184,7 +184,40 @@ export function buildClassifyInput({ description = '', content = '', url = '', f
   return parts.join('\n\n')
 }
 
-/** Обёртка над AI-биндлингом: классификация с валидацией и эмбеддинг. */
+/** Байты в base64 без переполнения стека на больших аудио. */
+function bytesToBase64(bytes) {
+  let binary = ''
+  const chunkSize = 0x2000
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunkSize))
+  }
+  return btoa(binary)
+}
+
+/** Worker AI возвращает текст распознавания в text или result.text — принимаем оба формата. */
+function transcriptionText(output) {
+  const text = typeof output?.text === 'string' ? output.text : (typeof output?.result?.text === 'string' ? output.result.text : '')
+  return text.trim()
+}
+
+/** Таймаут на один вызов Whisper: зависшая модель не должна держать пользователя без ответа. */
+const TRANSCRIBE_TIMEOUT_MS = 30000
+/**
+ * Старый whisper принимает массив чисел и на больших аудио съедает заметно больше памяти,
+ * чем воркер готов отдать (лимит изолята — 128 МБ). Поэтому им распознаём только небольшие
+ * файлы; типичное голосовое Telegram (OGG/Opus, до 3 минут) — сотни килобайт.
+ */
+const LEGACY_TRANSCRIBE_MAX_BYTES = 2 * 1024 * 1024
+
+function withTimeout(promise, ms, message) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
+/** Обёртка над AI-биндлингом: классификация с валидацией, эмбеддинг и распознавание речи. */
 export function createAi({ AI, config }) {
   const enabled = Boolean(AI && typeof AI.run === 'function')
   return {
@@ -287,6 +320,52 @@ export function createAi({ AI, config }) {
         throw new Error('empty attachment description')
       }
       return result.data.trim()
+    },
+
+    /**
+     * Распознать голосовое/аудио в текст через Workers AI Whisper.
+     * large-v3-turbo ждёт base64-строку, прежний whisper — массив байтов, поэтому формат
+     * зависит от модели. Перебираем модели по порядку; пустой текст — ошибка, чтобы
+     * вызывающий код мог честно сказать «не расслышал».
+     */
+    async transcribe({ bytes, language = config.ai.transcribeLanguage } = {}) {
+      if (!enabled) throw new Error('AI binding is not configured')
+      const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || [])
+      if (!input.length) throw new Error('empty audio')
+      if (input.length > config.limits.maxVoiceBytes) throw new Error('audio too large')
+      const models = Array.isArray(config.ai.transcribeModels) ? config.ai.transcribeModels : []
+      let lastError = null
+      for (const model of models) {
+        const large = /large/iu.test(model)
+        if (!large && input.length > LEGACY_TRANSCRIBE_MAX_BYTES) {
+          lastError = new Error('audio too large for legacy transcription model')
+          continue
+        }
+        try {
+          // Схема turbo: base64 + task/language/vad_filter; у старого whisper в схеме только audio.
+          const payload = large
+            ? { audio: bytesToBase64(input), task: 'transcribe' }
+            : { audio: Array.from(input) }
+          if (language) payload.language = language
+          // VAD отсекает тишину и снижает риск «галлюцинаций» модели на пустом месте.
+          if (large) payload.vad_filter = true
+          const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS) : undefined
+          const output = await withTimeout(
+            AI.run(model, payload, signal ? { signal } : undefined),
+            TRANSCRIBE_TIMEOUT_MS,
+            'transcription timed out',
+          )
+          const text = transcriptionText(output)
+          // Успешный ответ без текста — это тишина или неречь. Не идём на резервную модель:
+          // старый whisper без VAD склонен «галлюцинировать» слова на тишине. Пусть движок
+          // честно скажет «не расслышал».
+          if (!text) return ''
+          return text
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError || new Error('transcription is not available')
     },
   }
 }

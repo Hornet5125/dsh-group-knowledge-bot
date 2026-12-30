@@ -21,6 +21,16 @@ export const DEFAULT_AI_MODELS = [
 export const DEFAULT_EMBEDDING_MODEL = '@cf/baai/bge-m3'
 
 /**
+ * Распознавание голосовых: сначала быстрый Whisper large-v3-turbo (на входе base64-строка),
+ * при отказе модели — прежний whisper (на входе массив байтов). Язык — из VOICE_LANGUAGE,
+ * по умолчанию русский; «auto» оставляет автоопределение.
+ */
+export const DEFAULT_TRANSCRIBE_MODELS = [
+  '@cf/openai/whisper-large-v3-turbo',
+  '@cf/openai/whisper',
+]
+
+/**
  * Классификатор получает только написанный человеком текст и имена файлов.
  * Содержимое изображений и документов в модель не передаётся.
  * Текст материала — недоверенные данные; модель обязана вернуть только JSON.
@@ -111,6 +121,11 @@ export function parseConfig(env = {}) {
       models: list(env.AI_MODELS, DEFAULT_AI_MODELS),
       embeddingModel: String(env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL).trim() || DEFAULT_EMBEDDING_MODEL,
       embeddingDimensions: 1024,
+      transcribeModels: list(env.TRANSCRIBE_MODELS, DEFAULT_TRANSCRIBE_MODELS),
+      transcribeLanguage: (() => {
+        const value = String(env.VOICE_LANGUAGE ?? 'ru').trim().toLowerCase()
+        return value === 'auto' ? '' : value
+      })(),
     },
     limits: {
     perUserPerDay: positiveInt(env.PER_USER_DAILY_LIMIT, 30, 0),
@@ -121,6 +136,9 @@ export function parseConfig(env = {}) {
       maxFileBytes: 20 * 1024 * 1024,
       maxDescriptionChars: 1000,
       maxNoteChars: positiveInt(env.MAX_NOTE_CHARS, 8000, 100),
+      // Голосовые: длительность и размер файла, который отдаём в Whisper (Telegram отдаёт до 20 МБ).
+      maxVoiceSeconds: positiveInt(env.VOICE_MAX_SECONDS, 180, 5),
+      maxVoiceBytes: Math.min(20, positiveInt(env.VOICE_MAX_MB, 10, 1)) * 1024 * 1024,
       maxClassificationChars: 6000,
       maxEmbeddingChars: 6000,
       maxOutputTokens: 550,
@@ -198,11 +216,12 @@ const ADMIN_COMMANDS = [
   '<code>/settings</code> — настроить название, приветствие и тексты бота',
 ]
 
-const AUTHOR_HELP = [
+const AUTHOR_HELP = voiceMaxSeconds => [
   '✍️ <b>Как добавить материал (ты автор)</b>',
   '• Просто пришли фото или документ — <code>/add</code> не нужна. С подписью материал сохранится сразу; подпись станет его описанием.',
   '• Если пришлёшь фото без подписи, я посмотрю, что на нём, и попрошу одним сообщением описать: что это и к какой теме, предмету или лабе относится. После описания нейросеть разложит материал по полке и тегам.',
   '• Альбом фото сохраняется как один материал; описание нужно одно на весь альбом.',
+  `• Голосовое тоже можно записать: я распознаю речь в текст и обработаю её как обычное сообщение — сохраню заметку или найду материал. Учти: распознаю до ${voiceMaxSeconds} секунд, а длинные лекции и сложные термины надёжнее прислать текстом или файлом.`,
   '• Текст, ссылку, заметку или объявление просто напиши обычным сообщением: «зачёт по истории 10:35», «лаба 2 вариант 4», «конспект по матану: пределы и производные». Я сам пойму, что это новая информация для архива, разложу по полке и тегам. <code>/add</code> тоже работает.',
   '• Ссылку на YouTube или статью можно просто прислать — даже без подписи. Я прочитаю название, автора (канал) и описание страницы, сохраню это в карточке и учту в поиске: потом можно спрашивать «скинь тот видос про…» по смыслу и названию.',
   '• Если напишешь вопрос («когда зачёт по истории?») или просто поговоришь со мной — сохраню только то, что действительно является информацией для базы. Вопросы не попадают в архив.',
@@ -222,6 +241,8 @@ export function texts(config, custom = {}) {
   const contactLimit = config.limits.contactDailyLimit
   const contactRetentionDays = config.limits.contactRetentionDays
   const perUser = config.limits.perUserPerDay
+  const maxVoice = config.limits.maxVoiceSeconds
+  const maxVoiceMb = Math.round(config.limits.maxVoiceBytes / (1024 * 1024))
   const newyearMax = config.limits.newyearMaxChars
   const newyearLimit = config.limits.newyearDailyLimit
 
@@ -265,7 +286,7 @@ export function texts(config, custom = {}) {
         'Команды: /recent · /dates · /files · /export · /donate · /help.',
       ]
       if (role === 'author' || role === 'admin') {
-        lines.push('', '✍️ <b>Ты автор:</b> пришли фото или документ — с подписью материал сохранится сразу; без подписи попрошу описать одним сообщением. Текст, ссылку, дату или время зачёта тоже можно прислать обычным сообщением.')
+        lines.push('', '✍️ <b>Ты автор:</b> пришли фото или документ — с подписью материал сохранится сразу; без подписи попрошу описать одним сообщением. Текст, ссылку, дату или время зачёта, а также голосовое можно прислать обычным сообщением — голосовое я распознаю в текст.')
       } else {
         lines.push('', '📖 Материалы добавляют авторы. Хочешь помогать с архивом — попроси администратора открыть доступ.')
       }
@@ -318,7 +339,7 @@ export function texts(config, custom = {}) {
         'Если в описании материала есть дата или время зачёта, экзамена, консультации, защиты или дедлайна, нейросеть вытащит это в карточку события. Дата может быть не указана — например, «зачёт по истории 10:35» сохранится как событие с временем. Команда /dates покажет ближайшие даты, /files — полный листинг файлов с тегами, назначением и датами, /export — ZIP-архив со всеми файлами, листингом и materials.json. Экспорт и листинг доступны всем, у кого есть доступ к архиву.',
       ]
       if (role === 'author' || role === 'admin') {
-        lines.push('', ...AUTHOR_HELP)
+        lines.push('', ...AUTHOR_HELP(config.limits.maxVoiceSeconds))
       } else {
         lines.push('', 'Добавлять материалы могут только авторы из белого списка. Если хочешь помогать с архивом — попроси администратора выдать роль автора.')
       }
@@ -484,8 +505,16 @@ export function texts(config, custom = {}) {
     noMaterials: 'В архиве пока нет материалов.',
     unknownCommand: 'Не знаю такую команду. Напиши запрос словами или посмотри /help.',
     clarifyQuery: 'Уточни, что именно нужно найти: например, «условие 4 лабы по БЖЧ» или «конспект по матану».',
-    nonText: 'Я понимаю текст, фото и документы. Голосовые, видео и стикеры пока не поддерживаю.',
-    unsupportedMedia: 'Пока принимаю только фото, документы и текст. Голосовые, видео, аудио и стикеры не сохраняю.',
+    nonText: 'Я понимаю текст, фото, документы и голосовые. Видео, музыку и стикеры пока не поддерживаю.',
+    unsupportedMedia: 'Пока принимаю текст, фото, документы и голосовые. Видео, музыку, кружки и стикеры не сохраняю.',
+    voiceRecognized: text => `🎤 <b>Распознал:</b>\n${escapeHtml(truncateText(text, 300))}`,
+    voiceQuota: `На сегодня лимит ИИ-операций исчерпан (${perUser}). Голосовое получится распознать завтра; пока пришли текстом — поиск по словам работает.`,
+    voiceUnavailable: 'Не могу распознать голосовое: ИИ сейчас недоступен. Пришли, пожалуйста, текстом.',
+    voiceTooLong: max => `Голосовое слишком длинное — распознаю до ${max} секунд. Запиши короче или пришли текстом.`,
+    voiceTooLarge: `Голосовое больше ${maxVoiceMb} МБ — такое не распознаю. Запиши короче (до ${maxVoice} секунд) или пришли текстом.`,
+    voiceQuotaGlobal: 'На сегодня общий ИИ-лимит бота исчерпан. Голосовое получится распознать завтра; пока пришли текстом — поиск по словам работает.',
+    voiceEmpty: 'Не расслышал речь в голосовом. Попробуй записать ещё раз или пришли текстом.',
+    voiceFailed: 'Не получилось распознать голосовое. Попробуй ещё раз или напиши текстом.',
     duplicateMaterial: id => `Уже есть в базе: материал #${id}. Второй раз не сохраняю.`,
     duplicateWithSkipped: ids => `Часть файлов уже была в базе (${ids.map(id => `#${id}`).join(', ')}) — сохранил только новые.`,
     describePrompt: [

@@ -219,3 +219,66 @@ test('HTML helpers: escape user text and split long markup without breaking tags
   )
   assert.deepEqual(splitHtml('  <b>коротко</b>  ', 100), ['<b>коротко</b>'])
 })
+
+test('ai.transcribe: turbo gets base64 audio, task, language and VAD; text is trimmed', async () => {
+  const calls = []
+  const AI = {
+    async run(model, input) {
+      calls.push({ model, input })
+      return { text: '  Зачёт по истории завтра в 10:35  ' }
+    },
+  }
+  const ai = createAi({ AI, config: parseConfig({ ADMIN_ID: '1' }) })
+  const bytes = new Uint8Array([1, 2, 3, 250])
+  const text = await ai.transcribe({ bytes })
+  assert.equal(text, 'Зачёт по истории завтра в 10:35')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].model, '@cf/openai/whisper-large-v3-turbo')
+  assert.equal(calls[0].input.audio, Buffer.from(bytes).toString('base64'))
+  assert.equal(calls[0].input.task, 'transcribe')
+  assert.equal(calls[0].input.language, 'ru')
+  assert.equal(calls[0].input.vad_filter, true)
+})
+
+test('ai.transcribe: empty text from the primary model is a successful "no speech" result, not a fallback reason', async () => {
+  const calls = []
+  const AI = { async run(model) { calls.push(model); return { text: '   ' } } }
+  const ai = createAi({ AI, config: parseConfig({ ADMIN_ID: '1' }) })
+  assert.equal(await ai.transcribe({ bytes: new Uint8Array([1, 2, 3]) }), '')
+  assert.deepEqual(calls, ['@cf/openai/whisper-large-v3-turbo'])
+})
+
+test('ai.transcribe: a failing primary falls back to the legacy whisper with a byte array and no task field', async () => {
+  const calls = []
+  const AI = {
+    async run(model, input) {
+      calls.push({ model, input })
+      if (/large/u.test(model)) throw new Error('model unavailable')
+      return { result: { text: 'Зачёт по истории' } }
+    },
+  }
+  const ai = createAi({ AI, config: parseConfig({ ADMIN_ID: '1', VOICE_LANGUAGE: 'auto' }) })
+  const text = await ai.transcribe({ bytes: new Uint8Array([1, 2, 3]) })
+  assert.equal(text, 'Зачёт по истории')
+  assert.equal(calls.length, 2)
+  assert.ok(Array.isArray(calls[1].input.audio))
+  assert.deepEqual(calls[1].input.audio, [1, 2, 3])
+  assert.equal('task' in calls[1].input, false)
+  assert.equal('language' in calls[1].input, false)
+})
+
+test('ai.transcribe: legacy whisper is skipped for audio over 2 MB; empty input and disabled AI are errors', async () => {
+  const calls = []
+  const AI = { async run(model) { calls.push(model); return { text: 'не должно быть' } } }
+  const legacy = createAi({
+    AI,
+    config: parseConfig({ ADMIN_ID: '1', TRANSCRIBE_MODELS: '@cf/openai/whisper' }),
+  })
+  await assert.rejects(legacy.transcribe({ bytes: new Uint8Array(2 * 1024 * 1024 + 1) }), /legacy transcription model/)
+  assert.equal(calls.length, 0)
+
+  const disabled = createAi({ AI: null, config: parseConfig({ ADMIN_ID: '1' }) })
+  await assert.rejects(disabled.transcribe({ bytes: new Uint8Array([1]) }), /not configured/)
+  const ready = createAi({ AI, config: parseConfig({ ADMIN_ID: '1' }) })
+  await assert.rejects(ready.transcribe({ bytes: new Uint8Array(0) }), /empty audio/)
+})
